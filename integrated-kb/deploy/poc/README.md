@@ -11,6 +11,38 @@ Compose использует `context: ../..` относительно `deploy/p
 Не используйте существующий production/демо volume; имя проекта `kb_kk_poc`
 фиксировано. При конфликте с другим проектом остановитесь.
 
+До первого запуска подготовьте отдельные host bind-каталоги. `./uploads` в
+этом Compose считается относительно **`deploy/poc/`**, поэтому из
+`integrated-kb/` нужен `deploy/poc/uploads/`, а не `./uploads/`.
+
+Только для **нового PoC без `deploy/poc/uploads/`**, с локальным rootful
+Docker без `userns-remap`:
+
+```sh
+(
+    set -eu
+    media_root=./deploy/poc/uploads
+    mkdir -m 0755 -- "$media_root" || {
+        printf '%s\n' 'Не удалось создать новый PoC uploads; остановитесь и проверьте путь.' >&2
+        exit 1
+    }
+    sudo install -d -m 0700 -o 10001 -g 10001 -- \
+        "$media_root/pdfs" "$media_root/pdf-images" "$media_root/videos"
+    sudo install -d -m 0750 -o 0 -g 10001 -- "$media_root/hls"
+)
+```
+
+Если подготовка не удалась, не запускайте PoC. Этот пример не меняет
+существующие `uploads`. WSGI (`10001:10001`) пишет в три первых каталога,
+PDF worker — только в `pdfs` и `pdf-images`. Nginx (`kbfiles`, `10001:10001`)
+читает все четыре через `:ro`, под контролем прав приложения; HLS также
+монтируется `:ro` для WSGI. Для rootless Docker или `userns-remap` сначала
+проверьте отображение UID/GID и права доступа на хосте — эти режимы не
+проверялись, числа из примера для них неприменимы. Требования к доступу
+и файлам HLS описаны в [README приложения](../../README.md#4-подготовка-каталогов-медиа-и-запуск).
+
+После подготовки:
+
 ```sh
 sh deploy/poc/local.sh prepare  # новый ignored .env и TLS, без перезаписи
 sh deploy/poc/local.sh build

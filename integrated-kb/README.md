@@ -131,7 +131,49 @@ chmod 600 tls/key.pem
 Самоподписанный сертификат предназначен только для
 локальной разработки.
 
-### 4. Запуск
+### 4. Подготовка каталогов медиа и запуск
+
+До первого `up` создайте bind-каталоги `uploads/{pdfs,pdf-images,videos,hls}`
+на хосте **из каталога `integrated-kb/`** — пути считаются относительно
+`compose.yaml` приложения. Иначе Compose может создать их от root, и WSGI
+не сможет записывать загрузки.
+
+Только для **новой установки без `uploads/`**, с локальным rootful Docker
+**без `userns-remap`**:
+
+```sh
+(
+    set -eu
+    media_root=./uploads
+    mkdir -m 0755 -- "$media_root" || {
+        printf '%s\n' 'Не удалось создать новый uploads; остановитесь и проверьте путь.' >&2
+        exit 1
+    }
+    sudo install -d -m 0700 -o 10001 -g 10001 -- \
+        "$media_root/pdfs" "$media_root/pdf-images" "$media_root/videos"
+    sudo install -d -m 0750 -o 0 -g 10001 -- "$media_root/hls"
+)
+```
+
+При ошибке не переходите к запуску. Пример не меняет существующее дерево
+`uploads`: для него отдельно проверьте владельцев, права прохода/чтения/записи
+и ACL каталогов и файлов, не меняя их вслепую. Для rootless Docker или
+`userns-remap` не используйте хостовые `10001:10001` и `0:10001` из примера:
+сначала установите фактическое отображение UID/GID контейнеров на хосте и
+проверьте доступ под этим отображением. Эти режимы не проверялись.
+
+- `pdfs`, `pdf-images`, `videos`: WSGI (`10001:10001`) пишет во все три;
+  PDF worker с тем же UID/GID пишет только в первые два. Nginx worker
+  (`kbfiles`, `10001:10001`) читает через bind-монты `:ro`.
+- `hls`: приложение и Nginx монтируют только на чтение. Внешний процесс
+  поставки HLS должен обеспечить чтение файлов и проход по вложенным каталогам
+  для этой группы (например, `root:10001` с `0640` для файлов и `0750` для
+  каталогов при таком же отображении UID/GID). FFmpeg и worker переноса видео
+  автоматически не запускаются.
+- Медиа не публикуются по прямым путям Nginx: раздача идёт через внутренние
+  locations после проверки прав приложением.
+
+После подготовки каталогов:
 
 ```bash
 docker compose up -d --build
@@ -210,17 +252,9 @@ docker compose build app
 Подготовка этой ветки не запускает сборку, сервисы, миграции или LLM-запросы.
 Происхождение принятого кода и отличия упаковки: [../FULL-RELEASE.md](../FULL-RELEASE.md).
 
-## Права на медиа (Compose)
+Для PDF V2 в стеке запускается отдельный `pdf-worker` из того же образа;
+ему нужен Tesseract `eng/rus`.
 
-UID/GID приложения в контейнере — `10001:10001`. Только для нового пустого
-локального корня видео и PDF можно назначить этому UID/GID владение и подходящие
-права. Пример внутри выбранного корня:
-`chown 10001:10001 /srv/kb/uploads/videos` и
-`chmod 755 /srv/kb/uploads/videos`. Для существующих томов не менять владельца
-или права вслепую. HLS монтируется в режиме чтения. FFmpeg/worker в стек не входят
-(для видео нет автоматически запускаемого `video_storage_worker`). Для PDF V2
-запускается отдельный `pdf-worker` из того же образа: нужен Tesseract `eng/rus`,
-read-write для PDF и PDF-images у приложения и worker, read-only у Nginx.
 Fresh empty databases use the explicit `sql/fresh_install.json` dependency order,
 without demo seeds. SQL 15 and 17 create required catalog/legacy-location rows.
 Restored databases are verified, not automatically migrated.

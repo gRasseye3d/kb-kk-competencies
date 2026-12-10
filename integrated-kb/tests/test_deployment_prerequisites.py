@@ -20,12 +20,24 @@ class DeploymentPrerequisiteTests(unittest.TestCase):
         self.assertEqual([x for x in dockerfile.splitlines() if x.startswith('COPY deploy/')],
                          ['COPY deploy/create_admin.py ./deploy/create_admin.py'])
 
-    def test_nonroot_video_mount_setup_and_hls_scope_are_documented(self):
-        readme = (ROOT / 'README.md').read_text()
-        self.assertIn('chown 10001:10001 /srv/kb/uploads/videos', readme)
-        self.assertIn('chmod 755 /srv/kb/uploads/videos', readme)
-        self.assertIn('FFmpeg/worker в стек не входят', readme)
-        self.assertIn('./uploads/hls:/srv/kb/uploads/hls:ro', (ROOT / 'compose.yaml').read_text())
+    def test_both_compose_readmes_prepare_new_nonroot_media_before_start(self):
+        for directory, host_media, start in (
+                (ROOT, './uploads', 'docker compose up -d --build'),
+                (ROOT / 'deploy/poc', './deploy/poc/uploads', 'sh deploy/poc/local.sh prepare')):
+            with self.subTest(readme=directory / 'README.md'):
+                readme = (directory / 'README.md').read_text()
+                setup = readme.split(start, 1)[0]
+                self.assertIn(start, readme)
+                self.assertIn(f'media_root={host_media}', setup)
+                guard = 'mkdir -m 0755 -- "$media_root" ||'
+                writable = 'install -d -m 0700 -o 10001 -g 10001 --'
+                self.assertIn(guard, setup)
+                self.assertIn(writable, setup)
+                self.assertLess(setup.index(guard), setup.index(writable))
+                self.assertIn('"$media_root/pdfs" "$media_root/pdf-images" "$media_root/videos"', setup)
+                self.assertIn('install -d -m 0750 -o 0 -g 10001 -- "$media_root/hls"', setup)
+                self.assertIn('userns-remap', setup)
+                self.assertIn('./uploads/hls:/srv/kb/uploads/hls:ro', (directory / 'compose.yaml').read_text())
 
 
 if __name__ == '__main__':

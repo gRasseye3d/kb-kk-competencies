@@ -156,15 +156,42 @@ class IntegrationSafetyTests(unittest.TestCase):
                 sql = schema_sql(file)
                 self.assertNotRegex(sql, r'(?m)^[ \t]*(?:BEGIN|COMMIT);[ \t]*$')
 
-    def test_article_competency_migration_and_fresh_snapshot_are_nullable_restrict(self):
-        migration = schema_sql(ROOT / 'sql/11_article_competency.sql')
-        self.assertRegex(migration, r'ADD COLUMN competency_id UUID\s+REFERENCES competencies\(id\) ON DELETE RESTRICT;')
-        self.assertNotRegex(migration, r'(?i)\b(?:UPDATE|NOT NULL|SET DEFAULT)\b')
-        snapshot = (ROOT / 'sql/schema_production.sql').read_text(encoding='utf-8')
-        table = snapshot.split('CREATE TABLE public.page_revisions (', 1)[1].split(');', 1)[0]
-        self.assertRegex(table, r'(?m)^    competency_id uuid,$')
-        self.assertIn('ADD CONSTRAINT page_revisions_competency_id_fkey FOREIGN KEY (competency_id) '
-                      'REFERENCES public.competencies(id) ON DELETE RESTRICT;', snapshot)
+    def test_fresh_install_adds_nullable_restrict_article_competency_once(self):
+        order = [SCHEMA, *MIGRATIONS]
+        self.assertEqual(len(order), len(set(order)))
+        self.assertTrue(set(MANIFEST['excluded']).isdisjoint(file.name for file in order))
+        self.assertEqual([file.name[:2] for file in MIGRATIONS],
+                         [f'{number:02}' for number in range(3, 18)])
+        migration = SCHEMA.with_name('11_article_competency.sql')
+        self.assertIn(migration, MIGRATIONS)
+
+        # Inspect the shipped SQL, not the historical dump. Only migration 11
+        # may define or change this column/FK; no script should seed revisions.
+        revision_table = r'(?:public\s*\.\s*)?page_revisions\b'
+        create_revision = r'create table (?:if not exists )?' + revision_table
+        alter_revision = r'alter table (?:if exists )?(?:only )?' + revision_table
+        competency = r'\b(?:competency_id|page_revisions_\w*competency_id\w*)\b'
+        base_creates = 0
+        for file in order:
+            with self.subTest(file=file.name):
+                sql = re.sub(r'--[^\n]*', '', schema_sql(file)).strip()
+                if file == migration:
+                    self.assertRegex(sql, r'\AALTER TABLE page_revisions\s+ADD COLUMN competency_id UUID\s+'
+                                          r'REFERENCES competencies\(id\) ON DELETE RESTRICT;\Z')
+                    continue
+                for statement in sql.split(';'):
+                    normalized = re.sub(r'\s+', ' ', statement.replace('"', '').strip()).lower()
+                    if re.match(create_revision, normalized):
+                        self.assertEqual(file, SCHEMA)
+                        base_creates += 1
+                        self.assertNotRegex(normalized, competency)
+                    if re.match(alter_revision, normalized):
+                        self.assertNotRegex(normalized, competency)
+                        self.assertNotRegex(normalized, r'\b(?:rename to|set schema)\b')
+                    self.assertNotRegex(normalized, r'\b(?:insert into|update|merge into|copy|delete from|'
+                                                    r'truncate(?: table)?|drop table(?: if exists)?) (?:only )?'
+                                                    + revision_table)
+        self.assertEqual(base_creates, 1)
 
     def test_dsn_requires_explicit_disposable_local_database(self):
         # Exercise the guard without connecting to PostgreSQL (or requiring a driver).
