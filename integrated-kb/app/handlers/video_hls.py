@@ -1,12 +1,12 @@
 """Authenticated delivery of generated HLS playlists and segments."""
 
 from ..router import Response
+from ..video_storage import StorageError
+from ..video_storage_io import hls_uri
 from ..utils import json_response
 from ..video_access import get_accessible_video
 from ..video_hls import (
-    hls_file_available,
     validate_hls_filename,
-    validate_storage_name,
 )
 
 
@@ -30,18 +30,9 @@ def get_hls(req, vid, filename):
             "404 Not Found",
         )
 
-    storage_name = video["storage_name"]
-
-    if (
-        video["media_type"] != "video/mp4"
-        or not validate_storage_name(storage_name)
-    ):
-        return json_response(
-            {"error": "Video not found"},
-            "404 Not Found",
-        )
-
-    if not hls_file_available(storage_name, filename):
+    try:
+        uri = hls_uri(video, filename)
+    except (StorageError, OSError, KeyError):
         return json_response(
             {"error": "HLS unavailable"},
             "404 Not Found",
@@ -58,13 +49,7 @@ def get_hls(req, vid, filename):
         "200 OK",
         content_type=content_type,
         headers=[
-            (
-                "X-Accel-Redirect",
-                "/_protected_hls/"
-                + storage_name[:32]
-                + "/"
-                + filename,
-            ),
+            ("X-Accel-Redirect", uri),
             ("Cache-Control", "private, no-store"),
             ("Content-Disposition", "inline"),
         ],

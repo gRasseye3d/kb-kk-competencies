@@ -27,26 +27,20 @@ PY
         ;;
     build) compose build app ;;
     schema)
-        # Only a disposable fresh database. Stop on any SQL error.
+        # Explicit empty-volume initialization via Compose. Never reapply SQL.
         compose up -d --wait db
-        for sql in sql/schema_conflunce_v4.sql sql/03_sessions_v4.sql \
-            sql/04_testing.sql sql/05_testing_review.sql sql/06_login_rate_limits.sql \
-            sql/07_video_uploads.sql sql/08_video_size_500mb.sql sql/09_question_imports.sql; do
-            compose exec -T db psql -X -U kb_poc -d kb_poc -v ON_ERROR_STOP=1 < "$sql"
-        done
+        empty=$(compose exec -T db psql -XAt -U kb_poc -d kb_poc -v ON_ERROR_STOP=1 \
+            -c 'BEGIN READ ONLY; SELECT NOT EXISTS (SELECT 1 FROM public.users) AND NOT EXISTS (SELECT 1 FROM public.spaces) AND NOT EXISTS (SELECT 1 FROM public.pages); ROLLBACK;' -q)
+        if [ "$empty" != t ]; then
+            echo 'Refusing first-start setup on a database with existing user content.' >&2
+            exit 1
+        fi
         ;;
     admin)
-        # Credentials enter via stdin; not command arguments or logs.
-        python3 - <<'PY' | compose run --rm -T --no-deps app python -m deploy.poc.bootstrap
-import getpass
-import json
-password = getpass.getpass('New local demo_admin password (12+ characters): ')
-if len(password) < 12:
-    raise SystemExit('Password too short; no credentials emitted')
-print(json.dumps({'demo_admin': password}))
-PY
+        # Same interactive bootstrap as the root Compose; no piped passwords.
+        compose run --rm --no-deps app python -m deploy.create_admin
         ;;
     start) compose up -d ;;
-    stop) compose down ;;
-    *) echo 'Usage: sh deploy/poc/local.sh {prepare|build|schema|admin|start|stop}' ;;
+    stop) compose stop ;;
+    *) echo 'From integrated-kb/: sh deploy/poc/local.sh {prepare|build|schema|admin|start|stop}' ;;
 esac

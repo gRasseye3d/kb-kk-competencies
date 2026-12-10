@@ -8,6 +8,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.handlers import videos
+from app import video_storage_io as storage_io
+from app.video_storage import StorageRoot
+from app.video_storage_registry import StorageLocation
+
 
 
 class FakeRequest:
@@ -34,16 +38,59 @@ def fake_transaction():
 
 def run_case(directory, database_fails):
     folder = Path(directory)
-    temp_path = folder / "temporary.upload"
-    temp_path.write_bytes(b"test-video-content")
+    content = (
+        b"\x00\x00\x00\x18ftypmp42"
+        b"\x00\x00\x00\x00mp42isom"
+        b"test-video-content"
+    )
 
-    upload_data = {
-        "id": "00000000-0000-4000-8000-000000000002",
-        "temp_path": str(temp_path),
-        "filename": "test.mp4",
-        "media_type": "video/mp4",
-        "byte_size": 18,
+    crlf = bytes((13, 10))
+
+    body = crlf.join((
+        b"--test",
+        b'Content-Disposition: form-data; name="video"; filename="test.mp4"',
+        b"Content-Type: video/mp4",
+        b"",
+        content,
+        b"--test--",
+        b"",
+    ))
+
+    assert body.startswith(b"--test" + crlf)
+    assert content[4:8] == b"ftyp"
+
+    request = FakeRequest()
+
+    request.environ = {
+        "CONTENT_TYPE": "multipart/form-data; boundary=test",
+        "CONTENT_LENGTH": str(len(body)),
+        "wsgi.input": io.BytesIO(body),
     }
+
+    video_location = StorageLocation(
+        "17000000-0000-4000-8000-000000000001",
+        "video",
+        StorageRoot(
+            "legacy_video", "video", folder, True
+        ),
+        "",
+    )
+
+    hls_location = StorageLocation(
+        "17000000-0000-4000-8000-000000000002",
+        "hls",
+        StorageRoot(
+            "legacy_hls", "hls", folder, False
+        ),
+        "",
+    )
+
+    def active_location(kind, conn=None):
+        if kind == "video":
+            return video_location
+        if kind == "hls":
+            return hls_location
+        raise AssertionError(kind)
 
     calls = []
 
@@ -56,14 +103,21 @@ def run_case(directory, database_fails):
         return 1
 
     with (
-        patch.object(videos, "VIDEO_DIR", str(folder)),
-        patch.object(videos, "parse_video_upload", return_value=upload_data),
+        patch.object(
+            storage_io,
+            "get_active_location",
+            side_effect=active_location,
+        ),
+        patch.object(
+            storage_io,
+            "lock_storage_settings",
+        ),
         patch.object(videos.db, "transaction", fake_transaction),
         patch.object(videos.db, "execute", fake_execute),
     ):
         if database_fails:
             try:
-                videos.upload_video(FakeRequest())
+                videos.upload_video(request)
             except RuntimeError as error:
                 assert str(error) == "Simulated database failure"
             else:
@@ -76,19 +130,23 @@ def run_case(directory, database_fails):
             print("PASS: database failure removes uploaded files")
 
         else:
-            response = videos.upload_video(FakeRequest())
+            response = videos.upload_video(request)
 
             assert response.status == "201 Created"
             data = json.loads(response.body)
 
-            assert data["id"] == upload_data["id"]
-            assert data["url"] == "/api/videos/" + upload_data["id"]
+            assert data["id"]
+            assert data["byte_size"] == len(content)
+            assert data["filename"] == "test.mp4"
+            assert data["url"] == "/api/videos/" + data["id"]
             assert len(calls) == 1
 
             files = list(folder.iterdir())
             assert len(files) == 1
             assert files[0].suffix == ".mp4"
-            assert files[0].read_bytes() == b"test-video-content"
+            assert files[0].read_bytes() == content
+            assert video_location.id in calls[0][1]
+            assert hls_location.id in calls[0][1]
 
             print("PASS: successful upload creates file and DB record")
 

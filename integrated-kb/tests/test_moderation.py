@@ -8,10 +8,12 @@ from unittest.mock import patch
 
 from app import access, router, wsgi
 from app.handlers import moderation
+from app.utils import ConflictError
 
 
 PID = '11111111-2222-4333-8444-555555555555'
 RID = '21111111-2222-4333-8444-555555555555'
+CID = '31111111-2222-4333-8444-555555555555'
 
 
 class ModerationTests(unittest.TestCase):
@@ -28,6 +30,9 @@ class ModerationTests(unittest.TestCase):
         self.insertions = 0
         self.locked = False
         self.conn = object()
+        self.revision = {'id': 'v2', 'competency_id': CID,
+                         'content': {'html': '', 'competency': {'id': CID, 'code': 'C', 'name': 'Name'}}}
+        self.active_competency = {'id': CID, 'code': 'C', 'name': 'Name'}
 
         @contextmanager
         def transaction():
@@ -61,7 +66,11 @@ class ModerationTests(unittest.TestCase):
             return self.row
         if 'FROM page_revisions' in sql:
             self.assertTrue(self.locked)
-            return {'id': 'v2'}
+            return self.revision
+        if 'FROM competencies c' in sql:
+            self.assertIn('c.is_active AND cc.is_active', sql)
+            self.assertNotIn('department', sql)
+            return self.active_competency
         if 'SELECT id FROM page_approvals' in sql:
             self.assertTrue(self.locked)
             self.assertEqual(params, (PID, 'v2'))
@@ -188,6 +197,64 @@ class ModerationTests(unittest.TestCase):
         self.assertEqual(self.payload(moderation.submit(self.req, PID)), {'request_id': RID})
         self.assertEqual(self.insertions, 0)
         self.writes.assert_not_called()
+
+    def test_pinned_retry_reuses_pending_but_cannot_submit_new_version_or_reopen_decision(self):
+        self.user['roles'] = []
+        self.page['status'] = 'draft'
+        self.body['expected_version'] = 1
+        with self.assertRaises(ConflictError) as error:
+            moderation.submit(self.req, PID)
+        self.assertEqual(error.exception.code, 'article_revision_conflict')
+        self.body['expected_version'] = 2
+        self.assertEqual(self.payload(moderation.submit(self.req, PID)), {'request_id': RID})
+        self.assertEqual(self.payload(moderation.submit(self.req, PID)), {'request_id': RID})
+        self.page['status'] = 'published'
+        with self.assertRaises(ConflictError) as error:
+            moderation.submit(self.req, PID)
+        self.assertEqual(error.exception.code, 'article_revision_conflict')
+        self.assertEqual(self.insertions, 1)
+
+    def test_new_submit_requires_active_competency_and_matching_snapshot(self):
+        self.page['status'] = 'draft'
+        for revision, active in (
+                ({'id': 'v2', 'content': {'html': ''}}, self.active_competency),
+                ({'id': 'v2', 'competency_id': CID, 'content': {'html': ''}}, self.active_competency),
+                ({'id': 'v2', 'competency_id': CID, 'content': {
+                    'competency': {'id': PID, 'code': 'C', 'name': 'Wrong'}}}, self.active_competency),
+                (self.revision, None)):
+            with self.subTest(revision=revision, active=active):
+                self.revision = revision
+                self.active_competency = active
+                response = moderation.submit(self.req, PID)
+                self.assertEqual(response.status, '409 Conflict')
+                self.assertEqual(self.payload(response), {'error': 'Выберите компетенцию статьи',
+                                                         'code': 'article_competency_required'})
+        self.assertEqual(self.insertions, 0)
+        self.writes.assert_not_called()
+        self.audit.assert_not_called()
+
+    def test_missing_competency_conflict_code_survives_wsgi(self):
+        self.page['status'] = 'draft'
+        self.revision = {'id': 'v2', 'content': {}}
+        raw = json.dumps({'csrf': 'token'}).encode()
+        statuses = []
+        with patch.object(router, 'current_user', return_value=self.user):
+            body = b''.join(wsgi.application({
+                'PATH_INFO': f'/api/moderation/submit/{PID}', 'REQUEST_METHOD': 'POST',
+                'CONTENT_TYPE': 'application/json', 'CONTENT_LENGTH': str(len(raw)),
+                'wsgi.input': io.BytesIO(raw)}, lambda status, _: statuses.append(status)))
+        self.assertEqual(statuses, ['409 Conflict'])
+        self.assertEqual(json.loads(body)['code'], 'article_competency_required')
+        self.assertEqual(self.insertions, 0)
+
+    def test_legacy_pending_repeat_and_approval_without_competency(self):
+        self.revision = {'id': 'v2', 'content': {'html': 'Legacy'}}
+        self.active_competency = None
+        self.assertEqual(self.payload(moderation.submit(self.req, PID)), {'request_id': RID})
+        self.assertEqual(self.insertions, 0)
+        self.writes.assert_not_called()
+        self.assertEqual(moderation.decide(self.req, RID).status, '200 OK')
+        self.assertEqual(self.writes.call_args.args[1], ('published', PID))
 
     def test_repeat_submit_without_current_pending_request_conflicts(self):
         self.user['roles'] = []

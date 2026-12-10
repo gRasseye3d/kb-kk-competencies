@@ -1,4 +1,5 @@
 import { state, el } from '../app.js';
+import { renderVideoStorage } from './video-storage.js';
 import { request as api, errorText, notice } from './testing.js';
 
 const ROLES = { employee: 'Сотрудник', moderator: 'Модератор', admin: 'Администратор',
@@ -108,6 +109,6 @@ export async function renderAdmin() {
     }
     deptArea.append(box);
   }
-  root.append(deptArea, usersArea);
+  root.append(renderVideoStorage(), deptArea, usersArea);
   return root;
 }

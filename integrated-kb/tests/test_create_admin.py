@@ -87,9 +87,9 @@ class CreateAdminTests(unittest.TestCase):
                 patch.object(bootstrap.db, 'execute') as execute, \
                 patch.object(bootstrap.db, 'query', side_effect=[None, None]), \
                 patch.object(bootstrap, 'hash_password') as hash_password:
-            with self.assertRaisesRegex(ValueError, 'admin role'):
+            with self.assertRaisesRegex(RuntimeError, 'administrator role'):
                 bootstrap.create_admin(*self.arguments)
-        self.assertEqual(execute.call_count, 1)
+        self.assertEqual(execute.call_count, 2)
         hash_password.assert_not_called()
 
     def test_creates_user_and_role_in_same_transaction(self):
@@ -100,6 +100,9 @@ class CreateAdminTests(unittest.TestCase):
             bootstrap.create_admin(*self.arguments)
         conn = transaction.return_value.__enter__.return_value
         self.assertEqual(execute.call_args_list[0].args[0], 'LOCK TABLE users IN EXCLUSIVE MODE')
+        roles = execute.call_args_list[1]
+        self.assertIn('ON CONFLICT(code) DO NOTHING', roles.args[0])
+        self.assertEqual(roles.args[1][::2], ('admin', 'employee', 'moderator', 'manager', 'kk_responsible'))
         self.assertIn('FOR SHARE', query.call_args_list[1].args[0])
         self.assertEqual(query.call_args.args[1], (*self.arguments[:3], 'synthetic-hash'))
         self.assertEqual(execute.call_args.args[1], ('user', 'role'))

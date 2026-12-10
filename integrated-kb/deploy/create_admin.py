@@ -8,6 +8,15 @@ from app import db
 from app.auth import hash_password
 
 
+STANDARD_ROLES = (
+    ('admin', 'Администратор'),
+    ('employee', 'Сотрудник'),
+    ('moderator', 'Модератор'),
+    ('manager', 'Руководитель подразделения'),
+    ('kk_responsible', 'Ответственный за КК'),
+)
+
+
 def create_admin(username, email, name, password):
     if (not username or len(username) > 80 or not email or len(email) > 320
             or not name or len(name) > 160 or len(password) < 12):
@@ -17,9 +26,12 @@ def create_admin(username, email, name, password):
         db.execute('LOCK TABLE users IN EXCLUSIVE MODE', conn=conn)
         if db.query('SELECT 1 FROM users LIMIT 1', one=True, conn=conn):
             raise ValueError('Refusing to bootstrap a nonempty users table')
+        db.execute('''INSERT INTO roles(code,name) VALUES (%s,%s),(%s,%s),(%s,%s),(%s,%s),(%s,%s)
+            ON CONFLICT(code) DO NOTHING''',
+                   tuple(value for role in STANDARD_ROLES for value in role), conn=conn)
         role = db.query("SELECT id FROM roles WHERE code='admin' FOR SHARE", one=True, conn=conn)
         if not role:
-            raise ValueError('Create the admin role before running this script')
+            raise RuntimeError('The administrator role could not be initialized')
         user = db.query('''INSERT INTO users(username,email,display_name,password_hash)
             VALUES(%s,%s,%s,%s) RETURNING id''',
             (username, email, name, hash_password(password)), one=True, conn=conn)

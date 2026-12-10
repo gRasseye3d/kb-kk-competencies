@@ -1,6 +1,110 @@
-import { state, el, api, renderProfile } from '../app.js';
+import { createPasswordSecurityCard } from './password_security.js';
+
+import {
+  state, el, api, renderProfile, renderTree,
+} from '../app.js';
+
+import {
+  buildGroupedRows,
+  TREE_MODES,
+  TREE_MODE_LABELS,
+  normalizeTreeMode,
+} from '../tree_model.js';
 
 export async function renderProfilePage() {
+  const profileUser = state.user;
+
+  const securityCard =
+    createPasswordSecurityCard(profileUser);
+
+
+  const treeModeSelect = el('select', {
+    id: 'tree-view-mode',
+  }, ...TREE_MODES.map(mode =>
+    el('option', { value: mode },
+      TREE_MODE_LABELS[mode])
+  ));
+
+  treeModeSelect.value = normalizeTreeMode(
+    state.treeViewMode
+  );
+
+  const treeStatus = el('p', {
+    role: 'status',
+    'aria-live': 'polite',
+    class: 'cm-muted',
+  });
+
+  const saveTreeButton = el('button', {
+    type: 'button',
+    class: 'btn',
+  }, 'Сохранить настройки');
+
+  let treeSaving = false;
+
+  saveTreeButton.addEventListener('click', async () => {
+    if (treeSaving || state.user !== profileUser) {
+      return;
+    }
+
+    treeSaving = true;
+    saveTreeButton.disabled = true;
+    treeModeSelect.disabled = true;
+    treeStatus.textContent = 'Сохранение...';
+
+    try {
+      const selected = treeModeSelect.value;
+
+      const result = await api(
+        'PUT', '/api/preferences',
+        { tree_view_mode: selected }
+      );
+
+      if (!result?.ok ||
+          result.tree_view_mode !== selected) {
+        throw new Error('Настройка не сохранена');
+      }
+
+      if (state.user !== profileUser) return;
+
+      state.treeViewMode = selected;
+      state.treePreferencesLoaded = true;
+
+      state.expandedNodes.clear();
+
+      for (const row of buildGroupedRows(
+        state.cache.tree || [],
+        selected
+      )) {
+        if (row.virtual_group) {
+          state.expandedNodes.add(String(row.id));
+        }
+      }
+
+      renderTree();
+
+      treeStatus.textContent = 'Настройки сохранены.';
+    } catch (error) {
+      treeStatus.textContent =
+        'Ошибка сохранения: ' + error.message;
+    } finally {
+      treeSaving = false;
+      saveTreeButton.disabled = false;
+      treeModeSelect.disabled = false;
+    }
+  });
+
+  const treeSettingsCard = el('div', { class: 'card' },
+    el('h2', {}, 'Настройки интерфейса'),
+    el('label', { for: 'tree-view-mode' },
+      'Отображение дерева статей'),
+    treeModeSelect,
+    el('p', { class: 'cm-muted' },
+      'Настройка применяется только к вашему аккаунту.'),
+    saveTreeButton,
+    treeStatus
+  );
+
   const roles = state.user.roles || [];
   const isAdmin = roles.includes('admin') || roles.includes('god') || state.user.login === 'admin';
   const isModerator = roles.includes('moderator') || roles.includes('eol') || roles.includes('manager') || isAdmin;
@@ -87,6 +191,8 @@ export async function renderProfilePage() {
     el('div', { style: 'display:flex; flex-direction:column; gap:20px;' },
       roleCard,
       settingsCard,
+      treeSettingsCard,
+      securityCard,
       modCard,
       adminCard,
       competenceCard

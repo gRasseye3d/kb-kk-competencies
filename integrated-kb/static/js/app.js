@@ -1,4 +1,9 @@
 import {
+  buildGroupedRows,
+  normalizeTreeMode,
+} from './tree_model.js';
+
+import {
   initializeVideoPlayers,
   destroyVideoPlayers
 } from './video_player.js';
@@ -10,6 +15,8 @@ export const state = {
   section: 'kb',
   expandedNodes: new Set(),
   avatarUrl: null,
+  treeViewMode: 'classic',
+  treePreferencesLoaded: false,
   cache: {
     tree: null,
     spaces: null
@@ -64,6 +71,29 @@ export async function loadMe() {
   const data = await api('GET', '/api/me');
   state.user = data.user;
   state.csrf = data.user?.csrf;
+  state.treeViewMode = 'classic';
+  state.treePreferencesLoaded = false;
+
+  if (state.user) {
+    const user = state.user;
+
+    try {
+      const preferences = await api(
+        'GET', '/api/preferences'
+      );
+
+      if (state.user === user &&
+          preferences &&
+          !preferences.error) {
+        state.treeViewMode = normalizeTreeMode(
+          preferences.tree_view_mode
+        );
+        state.treePreferencesLoaded = true;
+      }
+    } catch (_) {
+      // Keep classic mode if preferences are unavailable.
+    }
+  }
   if (state.user) {
     renderProfile();
     api('GET', '/api/admin/avatar').then(res => {
@@ -103,6 +133,9 @@ export async function logout() {
   await api('POST', '/api/logout', {});
   state.user = null; state.csrf = null; state.avatarUrl = null;
   state.cache = { tree: null, spaces: null };
+  state.treeViewMode = 'classic';
+  state.treePreferencesLoaded = false;
+  state.expandedNodes.clear();
   renderProfile();
   navigate('#/');
 }
@@ -113,12 +146,15 @@ export async function navigate(hash) {
 }
 
 // --- ВСТРОЕННАЯ ОТРИСОВКА ДЕРЕВА ---
-function renderTree() {
+export function renderTree() {
   const container = $('#tree');
   if (!container) return;
   container.innerHTML = '';
 
-  const rows = state.cache.tree || [];
+  const rows = buildGroupedRows(
+    state.cache.tree || [],
+    state.treeViewMode
+  );
   const spaces = state.cache.spaces || [];
 
   const pagesBySpace = {};
@@ -160,7 +196,9 @@ function renderTree() {
         const nodeIdStr = String(node.id);
         const hasChildren = byParent[nodeIdStr] && byParent[nodeIdStr].length > 0;
         const isExpanded = state.expandedNodes.has(nodeIdStr);
-        const isSelected = String(state.currentPage) === nodeIdStr;
+        const isSelected = !node.virtual &&
+          String(state.currentPage) ===
+          String(node.source_id || node.id);
 
         const row = el('div', {
           style: `display:flex; align-items:center; padding:6px 8px; padding-left:${depth * 16 + 8}px; border-radius:6px; font-size:13px; color:#4b5563; margin-bottom:2px;`
@@ -196,7 +234,20 @@ function renderTree() {
         const titleSpan = el('span', { 
           style: 'flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer;' 
         }, node.title);
-        titleSpan.addEventListener('click', () => navigate(`#/page/${node.id}`));
+        titleSpan.addEventListener('click', () => {
+          if (node.virtual) {
+            if (state.expandedNodes.has(nodeIdStr)) {
+              state.expandedNodes.delete(nodeIdStr);
+            } else {
+              state.expandedNodes.add(nodeIdStr);
+            }
+
+            renderTree();
+            return;
+          }
+
+          navigate(`#/page/${node.source_id || node.id}`);
+        });
         row.append(titleSpan);
 
         rootEl.append(row);

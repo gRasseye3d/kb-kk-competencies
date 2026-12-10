@@ -1,4 +1,4 @@
-from .. import db, access, audit
+from .. import db, access, audit, article_competency
 from ..utils import json_response
 from .pages import _page, valid
 
@@ -26,7 +26,7 @@ def _stale():
 
 
 def submit(req, pid):
-    access.csrf(req)
+    data = access.csrf(req)
     with db.transaction() as conn:
         p = _page(pid, conn, lock=True)
         # Only this endpoint may acknowledge an author's already pending submit.
@@ -34,7 +34,12 @@ def submit(req, pid):
         permission_page = {**p, 'status': 'draft'} if p and p['status']=='pending_review' else p
         if not access.page(req.user, permission_page, write=True, conn=conn):
             raise PermissionError('Page access denied')
-        rev = db.query('SELECT id FROM page_revisions WHERE page_id=%s AND version=%s',
+        expected = article_competency.expected_version(data)
+        if expected is not None and (p['current_version'] != expected or p['status'] not in ('draft', 'pending_review')):
+            # A pinned editor retry must not submit another revision or reopen
+            # a decision already made on the version it had tried to submit.
+            raise article_competency.revision_conflict()
+        rev = db.query('SELECT id,content,competency_id FROM page_revisions WHERE page_id=%s AND version=%s',
                        (pid,p['current_version']),one=True,conn=conn)
         if not rev:
             return _stale()
@@ -43,6 +48,11 @@ def submit(req, pid):
                 WHERE page_id=%s AND revision_id=%s AND status='pending'
                 ORDER BY submitted_at,id LIMIT 1''', (pid,rev['id']),one=True,conn=conn)
             return json_response({'request_id':row['id']}) if row else _stale()
+        selection = article_competency.project(rev)
+        if (not selection['competency']
+                or not article_competency.active(selection['competency_id'], conn)):
+            return json_response({'error': 'Выберите компетенцию статьи',
+                                  'code': 'article_competency_required'}, '409 Conflict')
         row = db.query('''INSERT INTO page_approvals(page_id,revision_id,submitted_by)
             VALUES(%s,%s,%s) RETURNING id''', (pid,rev['id'],req.user['user_id']),one=True,conn=conn)
         db.execute("UPDATE pages SET status='pending_review' WHERE id=%s",(pid,),conn)

@@ -5,9 +5,10 @@ import unittest
 from unittest.mock import patch
 
 from app import wsgi
+from app.handlers import question_imports as imports
 from app.question_import_validation import duplicates, parse, safe_json, validate
 from app.handlers.question_imports import (conditional, effective_duplicates, token, upload,
-                                           from_generated, generated_item, guarded_source, source_pages)
+    from_generated, generated_item, guarded_source, source_pages, generation_source, item_view)
 from app.utils import ConflictError, PreconditionRequired
 
 
@@ -46,6 +47,87 @@ class ValidationTests(unittest.TestCase):
                 self.assertTrue(self.check(dict(self.item, **change)))
         self.assertEqual(self.check(None), ['Question must be an object'])
         self.assertEqual(duplicates([self.item, self.item, None]), {'x'})
+
+    def test_competency_validation_requires_active_category_in_active_own_profile(self):
+        with patch('app.question_import_validation.db.query', return_value=None) as query:
+            self.assertEqual(validate(None, 'department', {}, self.item),
+                             ['competency_code outside approved active department profile'])
+        sql, params = query.call_args.args
+        self.assertIn('JOIN competency_categories cat ON cat.id=c.category_id', sql)
+        self.assertIn('cat.is_active', sql)
+        self.assertIn('p.department_id=%s', sql)
+        self.assertIn("p.status='approved'", sql)
+        self.assertEqual(params, ('A', 'department'))
+
+    def test_source_validation_uses_acl_and_current_revision_not_author_department(self):
+        pid = '00000000-0000-0000-0000-000000000001'
+        rid = '00000000-0000-0000-0000-000000000002'
+        item = dict(self.item, source_page_id=pid, source_revision_id=rid)
+        page = {'id': pid, 'current_version': 3, 'created_by': None}
+        user = {'user_id': 'actor'}
+        for allowed, current, expected in (
+                (True, True, []), (False, True, ['Source page unavailable']),
+                (True, False, ['Source revision is not current for page'])):
+            with self.subTest(allowed=allowed, current=current), \
+                 patch('app.question_import_validation.db.query',
+                       side_effect=[{'exists': True}, page, {'exists': True} if current else None]) as query, \
+                 patch('app.question_import_validation.access.page', return_value=allowed) as acl:
+                self.assertEqual(validate('conn', 'department', user, item), expected)
+            acl.assert_called_once_with(user, page, conn='conn')
+            self.assertNotIn('JOIN users', query.call_args_list[1].args[0])
+            if allowed:
+                self.assertEqual(query.call_args.args[1], (rid, pid, 3))
+
+    def test_generation_source_page_keeps_publication_acl_and_revision_guards(self):
+        page = dict(id='page', status='published', deleted_at=None, current_version=3, created_by=None)
+        user = {'user_id': 'actor'}
+        with patch.object(imports.db, 'query', side_effect=[page, {'id': 'revision'}]) as query, \
+             patch.object(imports.access, 'page', return_value=True) as acl:
+            imports.source_page('conn', 'department', user, 'page', 'revision')
+        acl.assert_called_once_with(user, page, conn='conn')
+        self.assertNotIn('JOIN users', query.call_args_list[0].args[0])
+        self.assertIn('FOR SHARE OF p', query.call_args_list[0].args[0])
+        self.assertEqual(query.call_args.args[1], ('page', 3))
+        for candidate, allowed, revision in (
+                (None, True, {'id': 'revision'}),
+                (dict(page, status='draft'), True, {'id': 'revision'}),
+                (dict(page, deleted_at='deleted'), True, {'id': 'revision'}),
+                (page, False, {'id': 'revision'}),
+                (page, True, None), (page, True, {'id': 'stale'})):
+            with self.subTest(page=candidate, allowed=allowed, revision=revision), \
+                 patch.object(imports.db, 'query', side_effect=[candidate, revision]), \
+                 patch.object(imports.access, 'page', return_value=allowed), \
+                 self.assertRaises(ConflictError):
+                imports.source_page('conn', 'department', user, 'page', 'revision')
+
+    def test_approve_final_competency_resolution_rechecks_category_without_changing_import(self):
+        import contextlib
+        row = dict(id='item', status='pending', edited_payload=self.item.copy(),
+                   payload=self.item.copy(), validation_errors=[], reviewed_at=None,
+                   reviewed_by=None, rejection_reason=None, question_id=None)
+        before = json.dumps(row, sort_keys=True)
+        data = {'decision': 'approve', 'source_confirmed': True, 'expected_token': token(row)}
+        req = type('Req', (), {'user': {'user_id': 'actor'}})()
+        with patch.object(imports, 'checked_body', return_value=(data, None)), \
+             patch.object(imports.db, 'transaction', return_value=contextlib.nullcontext('conn')), \
+             patch.object(imports, 'own_department', return_value='department'), \
+             patch.object(imports, 'owned_import', return_value={'payload': {}}), \
+             patch.object(imports, 'locked_item', return_value=row), \
+             patch.object(imports, 'guarded_source', return_value={'page_id': 'source'}), \
+             patch.object(imports, 'effective_duplicates', return_value=False), \
+             patch.object(imports.validation, 'validate', return_value=[]), \
+             patch.object(imports.db, 'query', return_value=None) as query, \
+             patch.object(imports.db, 'execute') as execute:
+            with self.assertRaises(ConflictError):
+                imports.review(req, 'import', 'item')
+        query.assert_called_once()
+        sql, params = query.call_args.args
+        self.assertIn('JOIN competency_categories cat ON cat.id=c.category_id', sql)
+        self.assertIn('cat.is_active', sql)
+        self.assertIn('FOR SHARE OF c,cat,pc,p', sql)
+        self.assertEqual(params, ('A', 'department'))
+        execute.assert_not_called()
+        self.assertEqual(json.dumps(row, sort_keys=True), before)
 
     def test_optimistic_token_changes_without_exposing_answer_key(self):
         row = dict(id='id', status='pending', edited_payload=self.item, validation_errors=[],
@@ -221,6 +303,45 @@ class ValidationTests(unittest.TestCase):
                     'source': source}}, {'source_page_id': 'other', 'source_revision_id': 'revision'})
             check.assert_not_called()
 
+    def test_legacy_generated_envelopes_keep_legacy_source_guard(self):
+        source = {'page_id': 'page', 'revision_id': 'revision'}
+        envelope = {'payload': {'kind': 'generated_response_v1', 'source': source}}
+        with patch('app.handlers.question_imports.source_page') as check, \
+             patch('app.handlers.question_imports.generation_source') as new_check:
+            self.assertEqual(guarded_source(None, 'dept', {}, envelope), source)
+            check.assert_called_once_with(None, 'dept', {}, 'page', 'revision')
+            new_check.assert_not_called()
+
+    def test_new_source_guard_protects_snapshot_but_allows_manual_competency_override(self):
+        competency = {'id': 'comp', 'code': 'ORIGINAL', 'name': 'Historical name'}
+        source = {'page_id': 'page', 'revision_id': 'revision', 'competency': competency,
+                  'competency_current_code': 'CURRENT'}
+        envelope = {'payload': {'kind': 'generated_response_v1', 'source': source}}
+        edited = dict(self.item, source_page_id='page', source_revision_id='revision', competency_code='OTHER')
+        current = {'competency': competency, 'competency_current_code': 'CURRENT', 'profile_id': 'profile'}
+        with patch('app.handlers.question_imports.generation_source', return_value=current) as check:
+            self.assertEqual(guarded_source(None, 'dept', {}, envelope, edited), source)
+            self.assertTrue(item_view({'edited_payload': edited}, source)['competency_mismatch'])
+            check.return_value = dict(current, competency=dict(competency, name='Changed snapshot'))
+            with self.assertRaises(ConflictError):
+                guarded_source(None, 'dept', {}, envelope, edited)
+
+    def test_generation_source_requires_fk_snapshot_active_category_and_own_profile(self):
+        with patch('app.handlers.question_imports.source_page') as legacy, \
+             patch('app.handlers.question_imports.db.query', return_value=None) as query:
+            with self.assertRaises(ConflictError) as error:
+                generation_source(None, 'dept', {}, 'page', 'revision')
+        self.assertEqual(error.exception.code, 'article_competency_required')
+        legacy.assert_called_once()
+        sql, params = query.call_args.args
+        self.assertIn('c.id=r.competency_id', sql)
+        self.assertIn('cat.is_active', sql)
+        self.assertIn("p.status='approved'", sql)
+        self.assertIn('FOR SHARE OF r,c,cat,pc,p', sql)
+        self.assertIn("->>'id'=r.competency_id::text", sql)
+        self.assertNotIn('::uuid', sql.lower())
+        self.assertEqual(params, ('revision', 'page', 'dept'))
+
     def test_generated_preserves_original_response_and_invalid_items(self):
         import contextlib
         page = '00000000-0000-0000-0000-000000000001'
@@ -232,8 +353,10 @@ class ValidationTests(unittest.TestCase):
         with patch('app.handlers.question_imports.checked_body', return_value=(data, None)), \
              patch('app.handlers.question_imports.db.transaction', return_value=contextlib.nullcontext(None)), \
              patch('app.handlers.question_imports.own_department', return_value='dept'), \
-             patch('app.handlers.question_imports.source_page'), \
-             patch('app.handlers.question_imports.validation.validate', return_value=['competency_code required']), \
+             patch('app.handlers.question_imports.generation_source', return_value={
+                 'competency': {'id': page, 'code': 'SOURCE', 'name': 'Snapshot name'},
+                 'competency_current_code': 'SOURCE', 'profile_id': page}), \
+             patch('app.handlers.question_imports.validation.validate', return_value=[]), \
              patch('app.handlers.question_imports.db.query', return_value={'id': page}) as query, \
              patch('app.handlers.question_imports.db.execute') as execute:
             result = json.loads(from_generated(req).body)
@@ -242,9 +365,11 @@ class ValidationTests(unittest.TestCase):
         envelope = json.loads(query.call_args.args[1][3])
         self.assertEqual(envelope['response'], response)
         self.assertEqual(envelope['source']['provenance'], 'selection_only')
+        self.assertEqual(envelope['source']['competency']['name'], 'Snapshot name')
         raw = [json.loads(call.args[1][3]) for call in execute.call_args_list]
         self.assertEqual(raw, response['questions'])
         edited = json.loads(execute.call_args_list[1].args[1][4])
+        self.assertEqual(edited['competency_code'], 'SOURCE')
         self.assertFalse(any(o['is_correct'] for o in edited['options']))
         self.assertEqual([call.args[1][-1] for call in execute.call_args_list], ['invalid', 'invalid'])
 
@@ -261,9 +386,18 @@ class ValidationTests(unittest.TestCase):
             self.assertIn('page_permissions', sql)
             self.assertIn('space_members', sql)
             self.assertIn("p.status='published'", sql)
-            self.assertIn('author.department_id', sql)
+            self.assertNotIn('JOIN users', sql)
+            self.assertNotIn('author.department_id', sql)
+            self.assertIn('c.id=r.competency_id', sql)
+            self.assertIn('cat.is_active', sql)
+            self.assertIn('cp.department_id=%(did)s', sql)
+            self.assertIn("cp.status='approved'", sql)
+            self.assertIn("->>'id'=r.competency_id::text", sql)
+            self.assertNotIn('::uuid', sql.lower())
         self.assertNotIn('LIMIT', sql_count)
         self.assertLess(sql_page.index('page_permissions'), sql_page.index('LIMIT'))
+        self.assertLess(sql_page.index('cp.department_id'), sql_page.index('LIMIT'))
+        self.assertIn("->>'name' AS competency_name", sql_page)
         self.assertEqual(query.call_args.kwargs['conn'], None)
 
 

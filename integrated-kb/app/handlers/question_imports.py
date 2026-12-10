@@ -2,10 +2,25 @@
 import hashlib
 import json
 
-from .. import access, db, question_import_validation as validation
+from .. import access, db, llm_client, question_import_validation as validation
 from ..utils import ConflictError, PreconditionRequired, json_response
-from .competencies import ident
+from .competencies import department, ident
 from .testing import own_department
+
+
+# Compare JSON text to the typed FK, never cast legacy/malformed snapshot JSON
+# to UUID. These predicates are shared by selection and direct generation.
+SOURCE_COMPETENCY_JOINS = '''JOIN competencies c ON c.id=r.competency_id
+    JOIN competency_categories cat ON cat.id=c.category_id'''
+SOURCE_COMPETENCY_VALID = '''c.is_active AND cat.is_active
+    AND jsonb_typeof(r.content->'competency')='object'
+    AND jsonb_typeof(r.content->'competency'->'id')='string'
+    AND r.content->'competency'->>'id'=r.competency_id::text
+    AND jsonb_typeof(r.content->'competency'->'code')='string'
+    AND length(btrim(r.content->'competency'->>'code')) BETWEEN 1 AND 80
+    AND jsonb_typeof(r.content->'competency'->'name')='string'
+    AND length(r.content->'competency'->>'name') BETWEEN 1 AND 255
+    AND btrim(r.content->'competency'->>'name')<>'' '''
 
 
 def pagination(req):
@@ -36,10 +51,17 @@ def meta(conn, did, iid=None, limit=50, offset=0):
     return db.query(sql, (*params, limit, offset), conn=conn)
 
 
-def item_view(row):
-    return {key: row.get(key) for key in ('id', 'ordinal', 'external_id', 'status',
+def item_view(row, source=None):
+    result = {key: row.get(key) for key in ('id', 'ordinal', 'external_id', 'status',
         'payload', 'edited_payload', 'validation_errors', 'rejection_reason', 'reviewed_by',
         'reviewed_at', 'question_id')}
+    if source and source.get('competency'):
+        effective = row.get('edited_payload')
+        if effective is None:
+            effective = row.get('payload')
+        result['competency_mismatch'] = (isinstance(effective, dict) and
+            effective.get('competency_code') != source.get('competency_current_code', source['competency']['code']))
+    return result
 
 
 def token(row):
@@ -99,7 +121,8 @@ def detail(req, iid):
             LEFT JOIN questions q ON q.import_item_id=x.id
             WHERE x.import_id=%s ORDER BY x.ordinal LIMIT %s OFFSET %s''',
             (iid, limit, offset), conn=conn)
-        result['items'] = [dict(item_view(row), expected_token=token(row)) for row in rows]
+        result['items'] = [dict(item_view(row, generated_source(source_import)),
+                                expected_token=token(row)) for row in rows]
     return json_response(result)
 
 
@@ -155,18 +178,38 @@ def upload(req):
 
 
 def source_page(conn, did, user, page_id, revision_id):
-    """Lock the page against concurrent edits while verifying the selected revision."""
-    page = db.query('''SELECT p.*,u.department_id AS author_department FROM pages p
-        LEFT JOIN users u ON u.id=p.created_by WHERE p.id=%s FOR SHARE OF p''',
+    """Lock an ACL-readable published page and verify its selected revision, regardless of author."""
+    page = db.query('''SELECT p.* FROM pages p WHERE p.id=%s FOR SHARE OF p''',
         (page_id,), one=True, conn=conn)
     if (not page or page['status'] != 'published' or page['deleted_at'] is not None
-            or str(page['author_department']) != str(did)
             or not access.page(user, page, conn=conn)):
         raise ConflictError('Selected source page unavailable')
     revision = db.query('''SELECT id FROM page_revisions WHERE page_id=%s AND version=%s''',
                         (page_id, page['current_version']), one=True, conn=conn)
     if not revision or str(revision['id']) != str(revision_id):
         raise ConflictError('Selected source revision changed; select the article again')
+
+
+def generation_source(conn, did, user, page_id, revision_id):
+    """New generated imports require a revision snapshot in the active KK map.
+
+    Locks live only within each local transaction, never across the HTTP call.
+    Legacy envelopes deliberately continue to use source_page alone.
+    """
+    source_page(conn, did, user, page_id, revision_id)
+    row = db.query('''SELECT r.content->'competency' AS competency,
+        c.code AS current_code,p.id AS profile_id FROM page_revisions r ''' +
+        SOURCE_COMPETENCY_JOINS + '''
+        JOIN profile_competencies pc ON pc.competency_id=c.id
+        JOIN competency_profiles p ON p.id=pc.profile_id
+        WHERE r.id=%s AND r.page_id=%s AND ''' + SOURCE_COMPETENCY_VALID + '''
+          AND p.department_id=%s AND p.is_active AND p.status='approved'
+        FOR SHARE OF r,c,cat,pc,p''', (revision_id, page_id, did), one=True, conn=conn)
+    if not row:
+        raise ConflictError('Article competency required in the approved active department profile',
+                            code='article_competency_required')
+    return {'competency': {key: row['competency'][key] for key in ('id', 'code', 'name')},
+            'competency_current_code': row['current_code'], 'profile_id': str(row['profile_id'])}
 
 
 def generated_source(import_row):
@@ -182,7 +225,13 @@ def guarded_source(conn, did, user, import_row, item=None):
         if item is not None and (str(item.get('source_page_id')) != source['page_id']
                                  or str(item.get('source_revision_id')) != source['revision_id']):
             raise ConflictError('Selected source cannot be changed')
-        source_page(conn, did, user, source['page_id'], source['revision_id'])
+        if 'competency' in source:
+            current = generation_source(conn, did, user, source['page_id'], source['revision_id'])
+            if (current['competency'] != source['competency'] or
+                    current['competency_current_code'] != source.get('competency_current_code', source['competency']['code'])):
+                raise ConflictError('Selected article competency changed; select the article again')
+        else:
+            source_page(conn, did, user, source['page_id'], source['revision_id'])
     return source
 
 
@@ -198,11 +247,16 @@ def source_pages(req):
     if not 1 <= limit <= 50 or offset < 0:
         raise ValueError('Invalid pagination')
     pattern = '%' + q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+    # Eligibility uses the actor's own KK map, not the author's department.
     # Keep the full space/page ACL within the SQL relation, before COUNT or LIMIT.
     visible = '''FROM pages p JOIN spaces s ON s.id=p.space_id
-        JOIN page_revisions r ON r.page_id=p.id AND r.version=p.current_version
-        JOIN users author ON author.id=p.created_by
-        WHERE author.department_id=%(did)s AND p.status='published' AND p.deleted_at IS NULL
+        JOIN page_revisions r ON r.page_id=p.id AND r.version=p.current_version ''' + SOURCE_COMPETENCY_JOINS + '''
+        WHERE p.status='published' AND p.deleted_at IS NULL
+          AND ''' + SOURCE_COMPETENCY_VALID + '''
+          AND EXISTS(SELECT 1 FROM profile_competencies pc
+              JOIN competency_profiles cp ON cp.id=pc.profile_id
+              WHERE pc.competency_id=c.id AND cp.department_id=%(did)s
+                AND cp.is_active AND cp.status='approved')
           AND (s.owner_id=%(uid)s OR %(admin)s OR s.visibility='internal'
                OR EXISTS(SELECT 1 FROM space_members sm WHERE sm.space_id=s.id AND sm.user_id=%(uid)s))
           AND (%(admin)s OR p.created_by=%(uid)s
@@ -218,7 +272,10 @@ def source_pages(req):
                   'pattern': pattern, 'limit': limit, 'offset': offset}
         total = db.query('SELECT count(*)::integer AS total ' + visible,
                          params, one=True, conn=conn)['total']
-        rows = db.query('''SELECT p.id,p.title,r.id AS current_revision_id,s.name AS space_name ''' +
+        rows = db.query('''SELECT p.id,p.title,r.id AS current_revision_id,s.name AS space_name,
+                        r.competency_id,r.content->'competency'->>'code' AS competency_code,
+                        r.content->'competency'->>'name' AS competency_name,
+                        c.code AS competency_current_code ''' +
                         visible + ''' ORDER BY p.title,p.id LIMIT %(limit)s OFFSET %(offset)s''',
                         params, conn=conn)
     return json_response({'items': rows, 'total': total})
@@ -243,7 +300,8 @@ def generated_item(raw, ordinal, source):
         correct = None
     if not isinstance(raw, dict):
         errors.append('Question must be an object')
-    result = {'external_id': f'gen-{ordinal + 1}', 'competency_code': '',
+    result = {'external_id': f'gen-{ordinal + 1}',
+              'competency_code': source.get('competency_current_code', source.get('competency', {}).get('code', '')),
               'question': question if isinstance(question, str) else '', 'type': 'single',
               'options': [{'id': str(index + 1), 'text': option if isinstance(option, str) else '',
                            'is_correct': index == correct} for index, option in enumerate(options)],
@@ -251,10 +309,7 @@ def generated_item(raw, ordinal, source):
     return result, errors
 
 
-def from_generated(req):
-    data, error = checked_body(req, 512 * 1024)
-    if error is not None:
-        return error
+def generated_settings(data):
     page_id, revision_id = ident(data.get('source_page_id')), ident(data.get('source_revision_id'))
     settings = data.get('settings')
     if not isinstance(settings, dict):
@@ -266,34 +321,130 @@ def from_generated(req):
     if (not isinstance(topics, list) or len(topics) > 10 or any(
             not isinstance(topic, str) or not topic.strip() or len(topic) > 200 for topic in topics)):
         raise ValueError('Invalid topics')
-    response = data.get('response')
+    return page_id, revision_id, settings, count, answers, topics
+
+
+def generation_topics(competency, extras):
+    # Competency is local classification metadata, never an automatic LLM topic.
+    # Keep the signature for callers; only explicitly supplied topics go out.
+    topics = []
+    seen = set()
+    for extra in extras:
+        topic = extra.strip()
+        if topic.casefold() not in seen:
+            seen.add(topic.casefold())
+            topics.append(topic)
+    return topics
+
+
+def generated_questions(response):
     if not isinstance(response, dict) or not isinstance(response.get('questions'), list):
         raise ValueError('response.questions array required')
     items = response['questions']
     if not 1 <= len(items) <= 30:
         raise ValueError('Expected 1 to 30 generated questions')
-    source = {'page_id': page_id, 'revision_id': revision_id, 'provenance': 'selection_only'}
+    return items
+
+
+def stage_generated(conn, did, user, source, settings, response, generation=None, response_text=None):
+    """Shared adapter for manual responses and actual server-side generation."""
+    items = generated_questions(response)
     envelope = {'kind': 'generated_response_v1', 'source': source,
                 'settings': settings, 'response': response}
-    with db.transaction() as conn:
-        did = own_department(conn, req, 'responsible')
-        source_page(conn, did, req.user, page_id, revision_id)
-        iid = db.query('''INSERT INTO question_imports(uploaded_by,department_id,filename,payload,status)
-            VALUES(%s,%s,%s,%s::jsonb,'validated') RETURNING id''',
-            (req.user['user_id'], did, 'generated-response.json', json.dumps(envelope, ensure_ascii=True)),
-            one=True, conn=conn)['id']
-        for ordinal, raw in enumerate(items):
-            edited, errors = generated_item(raw, ordinal, source)
-            errors.extend(validation.validate(conn, did, req.user, edited))
+    if generation is not None:
+        envelope['generation'] = generation
+    if response_text is None:
+        serialized = json.dumps(envelope, ensure_ascii=True)
+    else:
+        # Keep the strictly parsed original JSON, including arbitrary metadata
+        # and exact decimal numbers; never reserialize Decimal through float.
+        del envelope['response']
+        serialized = json.dumps(envelope, ensure_ascii=True)[:-1] + ',"response":' + response_text + '}'
+    iid = db.query('''INSERT INTO question_imports(uploaded_by,department_id,filename,payload,status)
+        VALUES(%s,%s,%s,%s::jsonb,'validated') RETURNING id''',
+        (user['user_id'], did, 'generated-response.json', serialized),
+        one=True, conn=conn)['id']
+    for ordinal, raw in enumerate(items):
+        edited, errors = generated_item(raw, ordinal, source)
+        errors.extend(validation.validate(conn, did, user, edited))
+        if response_text is None:
             db.execute('''INSERT INTO question_import_items(import_id,ordinal,external_id,payload,
                 edited_payload,validation_errors,status) VALUES(%s,%s,%s,%s::jsonb,%s::jsonb,%s::jsonb,%s)''',
                 (iid, ordinal, edited['external_id'], json.dumps(raw, ensure_ascii=True),
                  json.dumps(edited, ensure_ascii=True), json.dumps(errors),
                  'invalid' if errors else 'pending'), conn=conn)
+        else:
+            db.execute('''INSERT INTO question_import_items(import_id,ordinal,external_id,payload,
+                edited_payload,validation_errors,status)
+                SELECT id,%s,%s,payload->'response'->'questions'->%s,%s::jsonb,%s::jsonb,%s
+                FROM question_imports WHERE id=%s''',
+                (ordinal, edited['external_id'], ordinal, json.dumps(edited, ensure_ascii=True),
+                 json.dumps(errors), 'invalid' if errors else 'pending', iid), conn=conn)
     result = {'id': iid, 'status': 'validated', 'total': len(items)}
+    count = settings.get('questions_count', 5)
     if len(items) != count:
         result['warning'] = f'Received {len(items)} questions; requested {count}'
     return json_response(result)
+
+
+def from_generated(req):
+    data, error = checked_body(req, 512 * 1024)
+    if error is not None:
+        return error
+    page_id, revision_id, settings, _, _, _ = generated_settings(data)
+    response = data.get('response')
+    generated_questions(response)
+    source = {'page_id': page_id, 'revision_id': revision_id, 'provenance': 'selection_only'}
+    with db.transaction() as conn:
+        did = own_department(conn, req, 'responsible')
+        selected = generation_source(conn, did, req.user, page_id, revision_id)
+        source.update({key: selected[key] for key in ('competency', 'competency_current_code')})
+        return stage_generated(conn, did, req.user, source, settings, response)
+
+
+def generation_actor(conn, uid):
+    """Never trust Request.user's role snapshot across the external call."""
+    user = db.query('''SELECT id AS user_id,department_id FROM users
+        WHERE id=%s AND is_active''', (uid,), one=True, conn=conn)
+    if not user or not user['department_id']:
+        raise PermissionError('Active department user required')
+    user['roles'] = [r['code'] for r in db.query('''SELECT r.code FROM user_roles ur
+        JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=%s''', (uid,), conn=conn)]
+    did = str(user['department_id'])
+    department(conn, did, user, 'responsible')
+    return did, user
+
+
+def generate(req):
+    data, error = checked_body(req, 512 * 1024)
+    if error is not None:
+        return error
+    page_id, revision_id, settings, count, answers, topics = generated_settings(data)
+    # No browser-supplied endpoint, article text, revision, cookies or CSRF can
+    # enter this explicit allowlist. UUIDs are the service's actual contract.
+    body = {'questions_count': count, 'answers_count': answers, 'page_ids': [page_id]}
+    with db.transaction() as conn:
+        did, user = generation_actor(conn, req.user['user_id'])
+        selected = generation_source(conn, did, user, page_id, revision_id)
+        body['topics'] = generation_topics(selected['competency'], topics)
+    # Both transaction AND connection have closed before any DNS or HTTP work.
+    try:
+        generated = llm_client.generate(body)
+    except llm_client.LLMError as exc:
+        return json_response(exc.payload(), exc.status)
+    source = {'page_id': page_id, 'revision_id': revision_id, 'provenance': 'request_completed'}
+    source.update({key: selected[key] for key in ('competency', 'competency_current_code')})
+    generation = {'request': body, 'endpoint': generated.endpoint,
+                  'revision_pinned': False, 'content_verified': False}
+    with db.transaction() as conn:
+        current_did, user = generation_actor(conn, req.user['user_id'])
+        if current_did != did:
+            raise ConflictError('Department changed during generation; retry')
+        current = generation_source(conn, did, user, page_id, revision_id)
+        if current != selected:
+            raise ConflictError('Article competency or active department profile changed during generation; retry')
+        return stage_generated(conn, did, user, source, settings, generated.payload,
+                               generation=generation, response_text=generated.text)
 
 
 def effective_duplicates(conn, iid, itemid, item):
@@ -340,7 +491,7 @@ def edit(req, iid, itemid):
             (json.dumps(payload, ensure_ascii=True), external, json.dumps(errors),
              'invalid' if errors else 'pending', itemid), one=True, conn=conn)
         updated['question_id'] = None
-    return json_response(dict(item_view(updated), expected_token=token(updated)))
+    return json_response(dict(item_view(updated, generated_source(import_row)), expected_token=token(updated)))
 
 
 def review(req, iid, itemid):
@@ -372,10 +523,15 @@ def review(req, iid, itemid):
             if (source or (item.get('source_page_id') and not item.get('source_revision_id'))) and data.get('source_confirmed') is not True:
                 raise ValueError('source_confirmed true required for selected or auto-assigned source')
             comp = db.query('''SELECT c.id FROM competencies c
+                JOIN competency_categories cat ON cat.id=c.category_id
                 JOIN profile_competencies pc ON pc.competency_id=c.id
                 JOIN competency_profiles p ON p.id=pc.profile_id
-                WHERE c.code=%s AND c.is_active AND p.department_id=%s AND p.is_active AND p.status='approved' ''',
+                WHERE c.code=%s AND c.is_active AND cat.is_active
+                  AND p.department_id=%s AND p.is_active AND p.status='approved'
+                FOR SHARE OF c,cat,pc,p''',
                 (item['competency_code'], did), one=True, conn=conn)
+            if not comp:
+                raise ConflictError('Question invalid; edit before approving')
             page_id = item.get('source_page_id')
             revision_id = item.get('source_revision_id')
             if page_id and not revision_id:
@@ -409,12 +565,13 @@ def review(req, iid, itemid):
                         (iid,), one=True, conn=conn):
             db.execute("UPDATE question_imports SET status='processed' WHERE id=%s", (iid,), conn=conn)
         updated['question_id'] = qid
-    return json_response(dict(item_view(updated), expected_token=token(updated)))
+    return json_response(dict(item_view(updated, generated_source(import_row)), expected_token=token(updated)))
 
 
 def register(r):
     for method, path, fn in (
         ('GET', '/api/testing/imports/source-pages', source_pages),
+        ('POST', '/api/testing/imports/generate', generate),
         ('POST', '/api/testing/imports/from-generated', from_generated),
         ('POST', '/api/testing/imports', upload),
         ('GET', '/api/testing/imports', list_imports),

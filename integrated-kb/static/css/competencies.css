@@ -65,3 +65,198 @@
 .competency-module .cm-source-list { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
 .competency-module .cm-source-choice { width: 100%; }
 .competency-module .cm-source-badge { display: inline-block; margin: 6px; padding: 4px 8px; border-radius: 6px; background: #fef3c7; color: #78350f; font-size: 12px; }
+
+/* Responsible-only workspace. No wiki, global shell or other role overrides. */
+.competency-module .kk-workbench { min-width: 0; }
+.competency-module .kk-workbench .kk-subnav { display: flex; flex-wrap: wrap; gap: 8px; }
+.competency-module .kk-workbench .kk-subnav a { text-decoration: none; }
+.competency-module .kk-workbench .kk-subnav [aria-current="page"] { background: var(--primary-light); border-color: #93c5fd; color: #1d4ed8; font-weight: 600; }
+.competency-module .kk-workbench .kk-split { display: grid; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); gap: 16px; align-items: start; min-width: 0; }
+.competency-module .kk-workbench .kk-item-list,
+.competency-module .kk-workbench .kk-detail { min-width: 0; max-height: max(360px, calc(100dvh - 260px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; scroll-padding: 12px; padding: 6px; }
+.competency-module .kk-workbench .kk-item-list { display: flex; flex-direction: column; gap: 8px; }
+.competency-module .kk-workbench .kk-item { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; width: 100%; min-width: 0; padding: 12px; border: 1px solid var(--border-light); border-radius: 8px; background: #fff; color: var(--text-main); text-align: left; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.competency-module .kk-workbench .kk-item[aria-pressed="true"] { border-color: #3b82f6; background: #eff6ff; }
+.competency-module .kk-workbench .kk-item > span { min-width: 0; }
+.competency-module .kk-workbench .kk-item strong { display: block; margin-bottom: 6px; }
+.competency-module .kk-workbench .kk-excerpt { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.competency-module .kk-workbench .kk-detail > .cm-card { padding: 16px; }
+.competency-module .kk-workbench .kk-detail h3,
+.competency-module .kk-workbench .kk-detail h4,
+.competency-module .kk-workbench .kk-detail p { overflow-wrap: anywhere; }
+.competency-module .kk-workbench .kk-history-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; max-height: 360px; overflow-y: auto; margin: 12px 0; padding: 4px; }
+.competency-module .kk-workbench .kk-history-list .cm-card { padding: 12px; }
+.competency-module .kk-workbench details > summary { cursor: pointer; padding: 10px 4px; font-weight: 600; overflow-wrap: anywhere; }
+.competency-module .kk-workbench [aria-invalid="true"] { border-color: #be123c; }
+.competency-module .kk-workbench .kk-answer-key { overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .competency-module .kk-workbench .kk-split { grid-template-columns: minmax(0, 1fr); }
+  .competency-module .kk-workbench .kk-item-list { max-height: 240px; }
+}
+
+/* Tests-only registry/workspace; Questions and other roles keep their layout. */
+.competency-module .kk-tests-workbench { min-width: 0; display: grid; gap: 16px; }
+.competency-module .kk-tests-toolbar,
+.competency-module .kk-tests-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.competency-module .kk-tests-toolbar { justify-content: space-between; }
+.competency-module .kk-tests-toolbar h2 { margin: 0; }
+.competency-module .kk-tests-source { margin: 0; color: var(--text-muted); font-size: 13px; overflow-wrap: anywhere; }
+.competency-module .kk-tests-actions .btn { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.competency-module .kk-tests-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; min-width: 0; align-items: start; }
+.competency-module .kk-tests-layout.is-selected { grid-template-columns: minmax(200px, 250px) minmax(0, 1fr); }
+.competency-module .kk-tests-registry,
+.competency-module .kk-tests-workspace,
+.competency-module .kk-tests-editor,
+.competency-module .kk-tests-preview { min-width: 0; overflow-wrap: anywhere; }
+.competency-module .kk-tests-registry h3 { font-size: 16px; margin: 0 0 12px; }
+.competency-module .kk-tests-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.competency-module .kk-tests-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px; border: 1px solid var(--border-light); border-radius: 8px; background: #fff; color: var(--text-main); text-decoration: none; min-width: 0; touch-action: manipulation; }
+.competency-module .kk-tests-row strong { min-width: 0; flex: 1 1 200px; }
+.competency-module .kk-tests-row:hover { background: #f8fafc; border-color: #93c5fd; }
+.competency-module .kk-tests-row[aria-current="page"] { background: #eff6ff; border-color: #3b82f6; }
+.competency-module .kk-tests-layout.is-selected .kk-tests-row { align-items: start; flex-direction: column; }
+.competency-module .kk-tests-layout.is-selected .kk-tests-row strong { flex: none; }
+.competency-module .kk-tests-state { color: var(--text-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.competency-module .kk-tests-paging { display: flex; flex-wrap: wrap; gap: 12px; padding: 16px 0; font-size: 13px; }
+.competency-module .kk-tests-paging span { flex-basis: 100%; color: var(--text-muted); }
+.competency-module .kk-tests-header { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--border-light); border-radius: 8px; background: #f8fafc; }
+.competency-module .kk-tests-header h3,
+.competency-module .kk-tests-header p { margin: 0; }
+.competency-module .kk-tests-title { scroll-margin-top: 16px; text-wrap: balance; }
+.competency-module .kk-tests-editor { margin-top: 16px; }
+.competency-module .kk-tests-editor .cm-test-builder { margin-top: 0; }
+.competency-module .kk-tests-editor .cm-builder-fields { padding: 12px; }
+.competency-module .kk-tests-editor .cm-test-block,
+.competency-module .kk-tests-editor .cm-test-competency { padding: 12px; gap: 12px; }
+.competency-module .kk-tests-workspace { max-height: max(400px, calc(100dvh - 220px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 4px; scroll-padding: 16px; }
+.competency-module .kk-tests-preview:not(:empty) { margin-top: 20px; }
+@media (max-width: 1000px) {
+  .competency-module .kk-tests-layout.is-selected { grid-template-columns: minmax(0, 1fr); }
+  .competency-module .kk-tests-workspace { max-height: none; overflow-y: visible; }
+  .competency-module .kk-tests-layout.is-selected .kk-tests-registry .kk-tests-list { max-height: 220px; overflow-y: auto; padding: 4px; }
+}
+
+/* Stage 3: authoring only. Registry, immutable snapshots and Questions untouched. */
+.competency-module .kk-tests-editor-layout.is-selected { grid-template-columns: minmax(0, 1fr); }
+.competency-module .kk-tests-editor-mode > .kk-tests-toolbar,
+.competency-module .kk-tests-editor-mode > .kk-tests-source { display: none; }
+.competency-module .kk-tests-editor-workspace { max-height: max(440px, calc(100dvh - 220px)); padding: 4px; scroll-padding: 90px; }
+.competency-module .kk-tests-editor-workspace > .kk-tests-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; font-size: 13px; }
+.competency-module .kk-tests-editor-workspace > .kk-tests-header > .kk-tests-state { display: none; }
+.competency-module .kk-tests-editor-workspace > .kk-tests-header > .kk-tests-title { flex: 1 1 180px; font-size: 14px; }
+.competency-module .kk-tests-editor-workspace > .kk-tests-header .btn { padding: 6px 10px; font-size: 12px; }
+.competency-module .kk-tests-editor-workspace > .kk-tests-editor { margin-top: 8px; }
+.competency-module .kk-tests-editor-form { gap: 8px; }
+.competency-module .kk-tests-editor-bar { position: sticky; top: 0; z-index: 2; padding: 8px 12px; border: 1px solid var(--border-light); border-radius: 8px; background: #fff; box-shadow: var(--shadow-sm); }
+.competency-module .kk-tests-editor-bar .cm-notice { margin: 8px 0 0; padding: 8px 10px; font-size: 13px; }
+.competency-module .kk-tests-editor-bar .cm-notice .btn { display: inline-block; margin: 6px 8px 0 0; padding: 6px 10px; }
+.competency-module .kk-tests-editor-fields { border: 0; padding: 0; gap: 8px; }
+.competency-module .kk-tests-editor-fields > legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.competency-module .kk-tests-editor-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, .65fr); gap: 4px 16px; align-items: center; }
+.competency-module .kk-tests-editor-top .field { grid-row: span 2; }
+.competency-module .kk-tests-editor-version,
+.competency-module .kk-tests-editor-readiness,
+.competency-module .kk-tests-editor-counts { margin: 0; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.competency-module .kk-tests-editor-readiness { color: #1e40af; }
+.competency-module .kk-tests-editor-settings { font-size: 13px; }
+.competency-module .kk-tests-editor-settings > summary,
+.competency-module .kk-tests-editor-bank > summary { padding: 8px 0; cursor: pointer; font-weight: 600; }
+.competency-module .kk-tests-editor-split { display: grid; grid-template-columns: minmax(220px, 270px) minmax(0, 1fr); gap: 16px; align-items: start; min-width: 0; }
+.competency-module .kk-tests-editor-tree,
+.competency-module .kk-tests-editor-detail { min-width: 0; max-height: max(300px, calc(100dvh - 420px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; scroll-padding: 12px; padding: 6px; }
+.competency-module .kk-tests-editor-tree { background: #f8fafc; border: 1px solid var(--border-light); border-radius: 8px; }
+.competency-module .kk-tests-editor-tree h4,
+.competency-module .kk-tests-editor-detail h4 { margin: 0 0 8px; font-size: 15px; overflow-wrap: anywhere; }
+.competency-module .kk-tests-editor-nodes,
+.competency-module .kk-tests-editor-nodes ol { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 4px; }
+.competency-module .kk-tests-editor-nodes ol { margin: 4px 0 8px 12px; padding-left: 8px; border-left: 1px solid var(--border-light); }
+.competency-module .kk-tests-editor-node { display: grid; gap: 4px; width: 100%; padding: 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-main); font: inherit; font-size: 13px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.competency-module .kk-tests-editor-node:hover { background: #eff6ff; }
+.competency-module .kk-tests-editor-node[aria-pressed="true"] { border-color: #3b82f6; background: #eff6ff; color: #1e40af; }
+.competency-module .kk-tests-editor-node small { color: var(--text-muted); font-size: 11px; }
+.competency-module .kk-tests-editor-node .kk-tests-editor-warning { color: #9f1239; }
+.competency-module .kk-tests-editor-detail .kk-tests-editor-block,
+.competency-module .kk-tests-editor-detail .kk-tests-editor-competency { padding: 12px; gap: 10px; }
+.competency-module .kk-tests-editor-detail .btn,
+.competency-module .kk-tests-editor-tree > .btn { padding: 6px 10px; font-size: 13px; }
+.competency-module .kk-tests-editor-detail .empty-state { padding: 12px; }
+.competency-module .kk-tests-editor-questions { margin: 8px 0; padding-left: 24px; }
+.competency-module .kk-tests-editor-questions > li { padding: 8px 0; font-size: 13px; }
+.competency-module .kk-tests-editor-questions > li > p { margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.competency-module .kk-tests-editor-question-text { margin-bottom: 6px; overflow-wrap: anywhere; }
+.competency-module .kk-tests-editor-question-text summary { cursor: pointer; line-height: 1.5; }
+.competency-module .kk-tests-editor-question-text p { white-space: pre-wrap; margin: 8px 0; }
+.competency-module .kk-tests-editor-order { display: flex; gap: 6px; align-items: center; }
+.competency-module .kk-tests-editor-order .btn { min-width: 32px; padding: 4px 8px; font-size: 12px; }
+.competency-module .kk-tests-editor-choices { max-height: 230px; padding: 4px 8px; }
+.competency-module .kk-tests-editor-choices .cm-choice { font-size: 13px; align-items: start; line-height: 1.5; border-bottom: 1px solid var(--border-light); }
+.competency-module .kk-tests-editor-detail h5 { margin: 10px 0 6px; }
+@media (max-width: 1000px) {
+  .competency-module .kk-tests-editor-split { grid-template-columns: minmax(0, 1fr); }
+  .competency-module .kk-tests-editor-tree { max-height: 260px; }
+  .competency-module .kk-tests-editor-top { grid-template-columns: minmax(0, 1fr); }
+  .competency-module .kk-tests-editor-top .field { grid-row: auto; }
+}
+
+/* Responsible maps only; no overrides for other views or the wiki shell. */
+.competency-module .kk-maps-workbench {
+  container-type: inline-size; display: grid; gap: 16px; min-width: 0; overflow-wrap: anywhere;
+}
+.competency-module .kk-maps-header {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+}
+.competency-module .kk-maps-header h2,
+.competency-module .kk-maps-group h3,
+.competency-module .kk-maps-panel h3,
+.competency-module .kk-maps-panel h4,
+.competency-module .kk-maps-meta,
+.competency-module .kk-maps-state,
+.competency-module .kk-maps-review { margin: 0; }
+.competency-module .kk-maps-layout {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 16px; min-width: 0;
+}
+.competency-module .kk-maps-registry,
+.competency-module .kk-maps-detail { min-width: 0; }
+.competency-module .kk-maps-registry,
+.competency-module .kk-maps-group,
+.competency-module .kk-maps-summary,
+.competency-module .kk-maps-panel { display: grid; gap: 10px; }
+@container (min-width: 800px) {
+  .competency-module .kk-maps-layout.kk-maps-selected { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+}
+@container (max-width: 799px) {
+  .competency-module .kk-maps-selected .kk-maps-registry {
+    max-height: 280px; overflow-y: auto; overscroll-behavior: contain; padding: 5px;
+  }
+}
+.competency-module .kk-maps-title { scroll-margin-top: 16px; text-wrap: balance; }
+.competency-module .kk-maps-list { list-style: none; display: grid; gap: 6px; padding: 0; margin: 0; }
+.competency-module .kk-maps-entry { content-visibility: auto; contain-intrinsic-block-size: auto 60px; min-width: 0; }
+.competency-module .kk-maps-row,
+.competency-module .kk-maps-composition .kk-maps-entry {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 12px; padding: 10px 12px; min-width: 0;
+  border: 1px solid var(--border-light); border-radius: 8px; background: #fff; color: var(--text-main);
+}
+.competency-module .kk-maps-row { text-decoration: none; touch-action: manipulation; }
+/* Keep the keyboard ring inside its paint-contained list item. */
+.competency-module .kk-maps-row:focus-visible { outline-offset: -3px; }
+.competency-module .kk-maps-row strong,
+.competency-module .kk-maps-composition strong { flex: 1 1 160px; min-width: 0; }
+.competency-module .kk-maps-row:hover,
+.competency-module .kk-maps-row[aria-current="page"] { background: #eff6ff; border-color: #93c5fd; }
+.competency-module .kk-maps-meta { color: var(--text-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.competency-module .kk-maps-state { color: #1e40af; font-size: 13px; font-weight: 600; }
+.competency-module .kk-maps-review { flex-basis: 100%; white-space: pre-wrap; color: #78350f; font-size: 13px; }
+.competency-module .kk-maps-fields { display: grid; gap: 8px; min-width: 0; }
+.competency-module .kk-maps-fields select { background: #fff; color: var(--text-main); }
+.competency-module .kk-maps-archive-toggle,
+.competency-module .kk-maps-back { justify-self: start; touch-action: manipulation; }
+.competency-module .kk-maps-back { color: var(--primary); }
+.competency-module .kk-maps-back:hover { text-decoration: underline; }
+.competency-module .kk-maps-workbench a[aria-disabled="true"] { cursor: wait; opacity: .65; }
+.competency-module .kk-maps-feedback:not(:empty) {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 10px 12px; background: #eff6ff; color: #1e40af; border-radius: 8px; font-size: 14px;
+}
+.competency-module .kk-maps-feedback:empty { margin-block-start: -16px; }
+.competency-module .kk-maps-feedback.kk-maps-error { background: #fff1f2; color: #9f1239; }

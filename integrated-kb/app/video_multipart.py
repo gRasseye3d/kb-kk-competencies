@@ -5,6 +5,7 @@ import re
 import uuid
 
 from multipart.multipart import MultipartParser, parse_options_header
+from multipart.exceptions import MultipartParseError
 
 
 MAX_VIDEO_SIZE = 500 * 1024 * 1024
@@ -43,7 +44,7 @@ class VideoUploadError(ValueError):
     pass
 
 
-def parse_video_upload(environ):
+def parse_video_upload(environ, *, directory_fd=None):
     """Read one video field without buffering the whole file."""
 
     content_type = environ.get("CONTENT_TYPE", "")
@@ -70,7 +71,8 @@ def parse_video_upload(environ):
     if remaining > MAX_VIDEO_SIZE + 1024 * 1024:
         raise VideoUploadError("Request too large")
 
-    os.makedirs(VIDEO_DIR, exist_ok=True)
+    if directory_fd is None:
+        os.makedirs(VIDEO_DIR, exist_ok=True)
 
     state = {
         "headers": {},
@@ -88,7 +90,15 @@ def parse_video_upload(environ):
 
     video_id = uuid.uuid4()
     temp_name = f".{video_id.hex}.upload"
-    temp_path = os.path.join(VIDEO_DIR, temp_name)
+    if directory_fd is None:
+        temp_path = os.path.join(VIDEO_DIR, temp_name)
+    else:
+        temp_path = os.path.join(
+            f"/proc/self/fd/{directory_fd}",
+            temp_name,
+        )
+
+    temp_created = False
 
     output = None
 
@@ -137,7 +147,7 @@ def parse_video_upload(environ):
         state["header_value"].clear()
 
     def on_headers_finished():
-        nonlocal output
+        nonlocal output, temp_created
 
         disposition = state["headers"].get(
             b"content-disposition", b""
@@ -179,7 +189,28 @@ def parse_video_upload(environ):
         state["filename"] = filename
         state["media_type"] = expected_type
 
-        output = open(temp_path, "xb")
+        if directory_fd is None:
+            output = open(temp_path, "xb")
+            temp_created = True
+        else:
+            fd = os.open(
+                temp_name,
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | os.O_NOFOLLOW
+                | os.O_CLOEXEC,
+                0o640,
+                dir_fd=directory_fd,
+            )
+
+            temp_created = True
+
+            try:
+                output = os.fdopen(fd, "wb")
+            except BaseException:
+                os.close(fd)
+                raise
 
     def on_part_data(data, start, end):
         chunk = data[start:end]
@@ -223,9 +254,19 @@ def parse_video_upload(environ):
                 raise VideoUploadError("Incomplete request")
 
             remaining -= len(chunk)
-            parser.write(chunk)
+            try:
+                parser.write(chunk)
+            except MultipartParseError as exc:
+                raise VideoUploadError(
+                    "Invalid multipart request"
+                ) from exc
 
-        parser.finalize()
+        try:
+            parser.finalize()
+        except MultipartParseError as exc:
+            raise VideoUploadError(
+                "Invalid multipart request"
+            ) from exc
 
         if not state["multipart_ended"]:
             raise VideoUploadError("Incomplete multipart request")
@@ -234,6 +275,10 @@ def parse_video_upload(environ):
             raise VideoUploadError("No video uploaded")
 
         if output:
+            if directory_fd is not None:
+                output.flush()
+                os.fsync(output.fileno())
+
             output.close()
             output = None
 
@@ -242,6 +287,7 @@ def parse_video_upload(environ):
         )
 
         return {
+            "temp_name": temp_name,
             "id": str(video_id),
             "temp_path": temp_path,
             "filename": state["filename"],
@@ -253,7 +299,16 @@ def parse_video_upload(environ):
         if output:
             output.close()
 
-        if os.path.exists(temp_path):
-            os.unlink(temp_path)
+        if temp_created:
+            try:
+                if directory_fd is None:
+                    os.unlink(temp_path)
+                else:
+                    os.unlink(
+                        temp_name,
+                        dir_fd=directory_fd,
+                    )
+            except FileNotFoundError:
+                pass
 
         raise

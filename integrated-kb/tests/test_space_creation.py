@@ -126,7 +126,7 @@ class SpaceCreationTests(unittest.TestCase):
                 patch.object(pages.db, 'query', side_effect=query), \
                 patch.object(pages.db, 'execute'), patch.object(pages, '_labels'), \
                 patch.object(pages.audit, 'log'):
-            self.assertEqual(json.loads(pages.create_page(self.req).body), {'id': str(PID)})
+            self.assertEqual(json.loads(pages.create_page(self.req).body), {'id': str(PID), 'current_version': 1})
         self.membership(None)
         with self.assertRaisesRegex(PermissionError, 'Space access denied'):
             pages.create_page(self.req)

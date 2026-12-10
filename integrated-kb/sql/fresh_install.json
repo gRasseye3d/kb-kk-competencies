@@ -1,0 +1,36 @@
+{
+  "purpose": "Explicit fresh-empty-database order only. Never apply to a running/restored database.",
+  "base": "schema_conflunce_v4.sql",
+  "migrations": [
+    "03_sessions_v4.sql",
+    "04_testing.sql",
+    "05_testing_review.sql",
+    "06_login_rate_limits.sql",
+    "07_video_uploads.sql",
+    "08_video_size_500mb.sql",
+    "09_pdf_uploads.sql",
+    "10_question_imports.sql",
+    "11_article_competency.sql",
+    "12_pdf_imports.sql",
+    "13_pdf_import_file_gc.sql",
+    "14_tree_preferences.sql",
+    "15_article_types.sql",
+    "16_password_management.sql",
+    "17_video_storage.sql"
+  ],
+  "excluded": [
+    "01_schema.sql",
+    "02_seed.sql"
+  ],
+  "provenance": {
+    "09_pdf_uploads.sql": "new KB f87bd2268fa26e90324aaf2e59773bbfe01b24eb",
+    "10_question_imports.sql": "dirty KK baseline 09_question_imports.sql, filename renumber only",
+    "11_article_competency.sql": "dirty KK baseline 10_article_competency.sql, filename renumber only",
+    "12_pdf_imports.sql": "PDF article import queue and protected image storage",
+    "13_pdf_import_file_gc.sql": "Durable garbage collection queue for expired PDF imports",
+    "14_tree_preferences.sql": "Personal article tree display preferences",
+    "15_article_types.sql": "Article type catalog and revision-local selection",
+    "16_password_management.sql": "Personal password management, attempt limits and session revocation",
+    "17_video_storage.sql": "Video storage locations and migration jobs"
+  }
+}

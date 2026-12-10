@@ -1,35 +1,31 @@
-# Include only files needed by the application image
 **
-
 !requirements.txt
-
 !app/
 !app/**
-
 !static/
 !static/**
-
 !deploy/
-!deploy/poc/
-!deploy/poc/**
+!deploy/create_admin.py
+**/__pycache__
+**/*.pyc
 
-# Exclude sensitive and generated content
+**/.venv-pdf
+
+**/.pdf-test-data
+
+**/.git
+
 **/.env
+
 **/.env.*
+**/*credentials*
+**/*secrets*
 **/*.pem
 **/*.key
-**/*.p12
-**/*.pfx
-**/*.crt
-**/*.cer
 
-**/__pycache__/
-**/*.pyc
-**/*.pyo
+uploads/
 
-**/uploads/
-**/tls/
-**/backups/
-**/*.before-*
-**/*.bak
-**/*.tmp
+tls/
+
+# PDF converter runtime dependencies
+!/requirements-pdf-converter.txt

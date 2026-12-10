@@ -102,6 +102,92 @@ class RealConnectionConcurrencyTests(unittest.TestCase):
             observer.close()
             pool.shutdown(wait=True)
 
+    def test_article_selection_rechecks_committed_map_catalog_and_author_after_lock_waits(self):
+        self.conn = integration.psycopg2.connect(self.dsn)
+        self.addCleanup(self.conn.close)
+        self.seed()
+        self.assertEqual(self.row('SHOW transaction_isolation')[0], 'read committed')
+        manager = self.users['manager'][0]
+        sid = self.row('INSERT INTO spaces(space_key,name,owner_id) VALUES(%s,%s,%s) RETURNING id',
+                       ('RACE_' + secrets.token_hex(5), 'Article race', manager))[0]
+        active, version = self.row('SELECT id,version FROM competency_profiles WHERE department_id=%s AND is_active',
+                                   (self.dept,))
+        incoming = self.row('''INSERT INTO competency_profiles(department_id,name,status,prepared_by)
+            VALUES(%s,'Replacement','pending_approval',%s) RETURNING id''',
+            (self.dept, self.users['kk_responsible'][0]))[0]
+        primary, addition = map(str, self.comps)
+        self.row('INSERT INTO profile_competencies(profile_id,competency_id,target_level) VALUES(%s,%s,2) RETURNING competency_id',
+                 (incoming, addition))
+        category = self.row('SELECT category_id FROM competencies WHERE id=%s', (addition,))[0]
+        other_dept = self.row('INSERT INTO departments(code,name) VALUES(%s,%s) RETURNING id',
+                              ('transfer_' + secrets.token_hex(5), 'New department'))[0]
+        self.conn.commit()
+        self.conn.autocommit = True
+        page = self.call('manager', 'POST', '/api/pages', title='Original', content='<p>Saved</p>',
+                         space_id=str(sid), competency_id=primary)[0]['id']
+        path = f'/api/pages/{page}'
+        blocker = integration.psycopg2.connect(self.dsn)
+        observer = integration.psycopg2.connect(self.dsn)
+        observer.autocommit = True
+        pool = ThreadPoolExecutor(max_workers=2)
+
+        def wait_on(fragment, row_id, blocked_by):
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                with observer.cursor() as cur:
+                    cur.execute('''SELECT pid FROM pg_stat_activity
+                        WHERE datname=current_database() AND state='active' AND wait_event_type='Lock'
+                          AND query LIKE %s AND query LIKE %s AND %s=ANY(pg_blocking_pids(pid))''',
+                        ('%' + fragment + '%', '%' + str(row_id) + '%', blocked_by))
+                    hits = cur.fetchall()
+                if hits:
+                    return hits[0][0]
+                time.sleep(0.02)
+            self.fail(f'Expected a real database backend waiting in {fragment}')
+
+        def unchanged(write):
+            status, body, _ = write.result(timeout=15)
+            self.assertEqual(status, '409 Conflict', body)
+            self.assertEqual(body['code'], 'article_competency_options_changed')
+            self.assertEqual(self.row('SELECT title,current_version FROM pages WHERE id=%s', (page,)), ('Original', 1))
+
+        try:
+            with blocker.cursor() as cur:
+                cur.execute('SELECT id FROM competency_profiles WHERE id=%s FOR UPDATE', (active,))
+            approval = pool.submit(self.request, 'manager', 'POST', f'/api/competencies/profiles/{incoming}/review',
+                                   dict(decision='approve', expected_active_id=str(active), expected_active_version=version))
+            approver = wait_on('UPDATE competency_profiles SET is_active=FALSE', self.dept, blocker.get_backend_pid())
+            write = pool.submit(self.request, 'admin', 'PUT', path,
+                                dict(title='Stale map', competency_id=None, additional_competency_ids=[primary], expected_version=1))
+            wait_on('FROM departments WHERE id=', self.dept, approver)
+            blocker.commit()
+            self.assertEqual(approval.result(timeout=15)[0], '200 OK')
+            unchanged(write)
+
+            with blocker.cursor() as cur:
+                cur.execute('UPDATE competency_categories SET is_active=FALSE WHERE id=%s', (category,))
+            write = pool.submit(self.request, 'admin', 'PUT', path,
+                                dict(title='Stale category', additional_competency_ids=[addition], expected_version=1))
+            wait_on('FROM competency_categories', category, blocker.get_backend_pid())
+            blocker.commit()
+            unchanged(write)
+            self.row('UPDATE competency_categories SET is_active=TRUE WHERE id=%s RETURNING id', (category,))
+
+            self.call('admin', 'PUT', f'/api/competencies/departments/{self.dept}/manager', manager_id=None)
+            with blocker.cursor() as cur:
+                cur.execute('UPDATE users SET department_id=%s WHERE id=%s', (other_dept, manager))
+            write = pool.submit(self.request, 'admin', 'PUT', path,
+                                dict(title='Stale author', additional_competency_ids=[addition], expected_version=1))
+            wait_on('FROM users WHERE id=', manager, blocker.get_backend_pid())
+            blocker.commit()
+            unchanged(write)
+            self.call('manager', 'POST', f'/api/moderation/submit/{page}')
+        finally:
+            blocker.rollback()
+            blocker.close()
+            observer.close()
+            pool.shutdown(wait=True)
+
     def test_token_publish_default_assignment_and_archive_both_orderings(self):
         self.conn = integration.psycopg2.connect(self.dsn)
         self.addCleanup(self.conn.close)

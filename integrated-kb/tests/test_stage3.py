@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from app import router, wsgi
 from app.handlers import testing as t, history, pages
+from app.utils import ConflictError
 from test_testing import Request, transaction, U, A, B, C, Q, Q2, O
 
 
@@ -31,7 +32,7 @@ class NormalJsonContracts(unittest.TestCase):
                     'CONTENT_TYPE':'application/json','CONTENT_LENGTH':str(len(raw)),
                     'wsgi.input':io.BytesIO(raw)},lambda status,_:statuses.append(status)))
                 self.assertEqual(statuses,['200 OK'])
-                self.assertEqual(json.loads(body),{'id':A})
+                self.assertEqual(json.loads(body), {'id': A, **({'current_version': 1} if path == '/api/pages' else {})})
                 audit.assert_called_once()
 
 
@@ -235,3 +236,157 @@ class HistoryContracts(unittest.TestCase):
                 patch.object(pages.db,'query',side_effect=[{'content':{}},[]]):
             self.assertFalse(json.loads(pages.get_page(Request(roles=('manager',)),A).body)['can_edit'])
             self.assertTrue(acl.call_args.kwargs['write'])
+
+
+class ArticleCompetencyContracts(unittest.TestCase):
+    """Revision snapshots do not depend on later catalog edits (no DB required)."""
+    def setUp(self):
+        self.page = {'id': A, 'space_id': B, 'created_by': U, 'deleted_at': None,
+                     'status': 'draft', 'current_version': 1, 'title': 'Article', 'parent_id': None}
+        self.catalog = {C: {'id': C, 'code': 'GLOBAL', 'name': 'Глобальная компетенция'},
+                        Q: {'id': Q, 'code': 'OTHER', 'name': 'Other'}}
+        self.snapshot = {'id': C, 'code': 'ORIGINAL', 'name': 'Original name'}
+        self.revision = {'id': O, 'version': 1, 'title': 'Original', 'competency_id': C,
+                         'content': {'html': '<p>Original</p>', 'competency': dict(self.snapshot)},
+                         'editor_id': U, 'created_at': None}
+        self.catalog_calls = []
+        for target, name, kwargs in (
+                (pages, '_page', {'return_value': self.page}),
+                (history, '_page', {'return_value': self.page}),
+                (pages.access, 'space', {'return_value': True}),
+                (pages.access, 'page', {'return_value': True}),
+                (pages.db, 'transaction', {'side_effect': transaction}),
+                (pages.db, 'query', {'side_effect': self.query}),
+                (pages.db, 'execute', {}),
+                (pages, '_labels', {}),
+                (pages.audit, 'log', {})):
+            patcher = patch.object(target, name, **kwargs)
+            mock = patcher.start()
+            self.addCleanup(patcher.stop)
+            if name == 'execute':
+                self.writes = mock
+
+    def query(self, sql, params=(), **kwargs):
+        if 'FROM users WHERE id=' in sql:
+            return {'department_id': B}
+        if 'FROM departments WHERE id=' in sql:
+            return {'id': B}
+        if 'FROM competency_profiles p' in sql:
+            self.assertIn("p.is_active AND p.status='approved'", sql)
+            self.catalog_calls.extend(params[1])
+            return [dict(self.catalog[cid], category_id=B) for cid in params[1] if cid in self.catalog]
+        if 'FROM competency_categories' in sql:
+            return [{'id': B}]
+        if 'FROM competencies c' in sql:
+            self.assertIn('c.is_active AND cc.is_active', sql)
+            self.assertNotIn('department', sql)
+            self.catalog_calls.append(params[0])
+            return self.catalog.get(params[0])
+        if 'FROM page_revisions' in sql:
+            return [self.revision] if 'ORDER BY pr.version' in sql else self.revision
+        if 'INSERT INTO pages' in sql:
+            return {'id': A}
+        if 'SELECT l.name' in sql:
+            return []
+        raise AssertionError(sql)
+
+    def inserted(self):
+        return next(call.args[1] for call in self.writes.call_args_list
+                    if 'INSERT INTO page_revisions' in call.args[0])
+
+    def test_nullable_draft_create_omitted_or_explicit_null(self):
+        for data in ({}, {'competency_id': None}):
+            with self.subTest(data=data):
+                self.writes.reset_mock()
+                req = Request(roles=('admin',), data=dict(space_id=B, title='Draft', **data))
+                self.assertEqual(pages.create_page(req).status, '200 OK')
+                params = self.inserted()
+                self.assertIsNone(params[-2])
+                self.assertEqual(json.loads(params[2]), {'html': ''})
+        self.assertEqual(self.catalog_calls, [])
+
+    def test_create_rejects_malformed_missing_or_inactive_competency(self):
+        self.catalog.pop(Q)
+        for cid in ('bad', '', {}, [], True):
+            with self.subTest(cid=cid):
+                with self.assertRaises(ValueError):
+                    pages.create_page(Request(data=dict(space_id=B, title='Draft', competency_id=cid)))
+        with self.assertRaises(ConflictError) as rejected:
+            pages.create_page(Request(data=dict(space_id=B, title='Draft', competency_id=Q)))
+        self.assertEqual(rejected.exception.code, 'article_competency_options_changed')
+        self.writes.assert_not_called()
+
+    def test_create_snapshots_server_names_not_arbitrary_client_metadata(self):
+        req = Request(data={'space_id': B, 'title': 'Draft', 'content': '<p>Safe</p><script>x</script>',
+                            'competency_id': C, 'competency': {'id': C, 'name': 'Forged', 'code': 'FORGED'}})
+        self.assertEqual(pages.create_page(req).status, '200 OK')
+        params = self.inserted()
+        self.assertEqual(params[-2], C)
+        stored = json.loads(params[2])
+        self.assertEqual(stored['competency'], self.catalog[C])
+        self.assertNotIn('<script>', stored['html'])
+        self.assertEqual(self.catalog_calls, [C])
+
+    def test_update_omitted_or_unchanged_preserves_snapshot_even_inactive(self):
+        self.catalog.clear()
+        for data in ({}, {'competency_id': C, 'expected_version': 1}):
+            with self.subTest(data=data):
+                self.writes.reset_mock()
+                self.assertEqual(pages.update_page(Request(data=dict(content='<p>New</p>', **data)), A).status, '200 OK')
+                params = self.inserted()
+                self.assertEqual(params[-2], C)
+                self.assertEqual(json.loads(params[3]), {'html': '<p>New</p>', 'competency': self.snapshot})
+                self.assertEqual(params[1], 2)
+        self.assertEqual(self.catalog_calls, [])
+        self.assertEqual(self.revision['content']['html'], '<p>Original</p>')
+
+    def test_new_choice_appends_revision_does_not_rewrite_old(self):
+        original = json.dumps(self.revision, sort_keys=True)
+        self.assertEqual(pages.update_page(Request(data={'content': 'New', 'competency_id': Q, 'expected_version': 1}), A).status, '200 OK')
+        params = self.inserted()
+        self.assertEqual((params[1], params[-2]), (2, Q))
+        self.assertEqual(json.loads(params[3])['competency'], self.catalog[Q])
+        self.assertEqual(json.dumps(self.revision, sort_keys=True), original)
+        self.assertFalse(any('UPDATE page_revisions' in call.args[0] for call in self.writes.call_args_list))
+
+    def test_explicit_null_clears_only_new_revision(self):
+        self.assertEqual(pages.update_page(Request(data={'competency_id': None, 'expected_version': 1}), A).status, '200 OK')
+        params = self.inserted()
+        self.assertIsNone(params[-2])
+        self.assertNotIn('competency', json.loads(params[3]))
+        self.assertEqual(self.revision['competency_id'], C)
+        self.assertEqual(self.revision['content']['competency'], self.snapshot)
+
+    def test_page_and_history_project_source_snapshot_not_current_catalog(self):
+        self.page['status'] = 'published'
+        page = json.loads(pages.get_page(Request(), A).body)
+        versions = json.loads(history.list_hist(Request(roles=('admin',)), A).body)
+        for result in (page, versions[0]):
+            self.assertEqual(result['competency_id'], C)
+            self.assertEqual(result['competency'], self.snapshot)
+        self.assertNotIn('content', versions[0])
+        self.assertEqual(self.catalog_calls, [])
+
+    def test_legacy_or_missing_mismatched_snapshot_projects_safe_null(self):
+        for cid, snapshot in ((None, None), (C, None), (C, {'id': Q, 'code': 'C', 'name': 'Wrong'}),
+                              (C, {'id': C, 'code': 'C', 'name': None})):
+            with self.subTest(cid=cid, snapshot=snapshot):
+                self.revision.update(competency_id=cid, content={'html': 'Legacy', 'competency': snapshot})
+                page = json.loads(pages.get_page(Request(), A).body)
+                version = json.loads(history.list_hist(Request(roles=('admin',)), A).body)[0]
+                self.assertEqual(page['competency_id'], cid)
+                self.assertIsNone(page['competency'])
+                self.assertIsNone(version['competency'])
+        self.assertEqual(self.catalog_calls, [])
+
+    def test_restore_inactive_renamed_competency_copies_fk_snapshot_and_sanitizes_html(self):
+        self.catalog.clear()
+        self.revision['content']['html'] = '<p>Restore</p><script>x</script>'
+        self.assertEqual(history.restore(Request(roles=('admin',)), A, O).status, '200 OK')
+        params = self.inserted()
+        self.assertEqual((params[1], params[-2]), (2, C))
+        stored = json.loads(params[3])
+        self.assertEqual(stored['competency'], self.snapshot)
+        self.assertNotIn('<script>', stored['html'])
+        self.assertIn("status='draft'", self.writes.call_args_list[0].args[0])
+        self.assertEqual(self.catalog_calls, [])

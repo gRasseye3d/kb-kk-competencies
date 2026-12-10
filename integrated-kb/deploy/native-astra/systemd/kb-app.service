@@ -1,0 +1,28 @@
+[Unit]
+Description=KB + KK WSGI (Gunicorn)
+After=network.target
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=kbapp
+Group=kbmedia
+WorkingDirectory=/opt/kb/current
+EnvironmentFile=/etc/kb/kb.env
+Environment=LANG=C.UTF-8 LC_ALL=C.UTF-8 TMPDIR=/tmp PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/kb/venv/bin/python -B -m gunicorn --bind 127.0.0.1:8000 --workers 2 --timeout 300 --graceful-timeout 300 --forwarded-allow-ips=127.0.0.1 --access-logfile - --error-logfile - app.wsgi:application
+Restart=on-failure
+RestartSec=5s
+KillMode=mixed
+TimeoutStopSec=330s
+UMask=0027
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/kb/uploads/pdfs /srv/kb/uploads/pdf-images /srv/kb/uploads/videos
+ReadOnlyPaths=/srv/kb/uploads/hls
+
+[Install]
+WantedBy=multi-user.target

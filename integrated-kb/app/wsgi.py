@@ -9,6 +9,13 @@ from . import handlers
 
 app_router = Router()
 handlers.register(app_router)
+from .handlers import video_storage_migrations
+video_storage_migrations.register(app_router)
+
+from .handlers import video_storage_admin
+
+video_storage_admin.register(app_router)
+
 
 STATIC_DIR = os.environ.get("STATIC_DIR", os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'static')))
 
@@ -40,7 +47,9 @@ def application(environ, start_response):
     except ConflictError as e:
         payload = {'error': str(e)}
         # Only public conflict contracts may expose codes/details, never snapshots/keys.
-        if e.code == 'due_missing':
+        if e.code in ('due_missing', 'article_competency_required',
+                      'article_competency_options_changed', 'article_revision_conflict',
+                      'pdf_import_conflict'):
             payload['code'] = e.code
         if e.code == 'assessment_unavailable':
             payload['code'] = e.code

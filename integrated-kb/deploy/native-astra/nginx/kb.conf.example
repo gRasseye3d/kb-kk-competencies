@@ -1,0 +1,99 @@
+# Include under http {} only after choosing the FQDN and already issued TLS files.
+server {
+    listen 443 ssl;
+    server_name kb.example.invalid;
+    ssl_certificate /etc/nginx/tls/kb/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/kb/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    client_max_body_size 501m;
+
+    # Replace the name here together with server_name. Do not serve arbitrary Host.
+    if ($host != kb.example.invalid) { return 421; }
+
+    location ^~ /_protected_pdfs/ {
+        internal;
+        alias /srv/kb/uploads/pdfs/;
+        autoindex off;
+        disable_symlinks on;
+        types { application/pdf pdf; }
+        default_type application/pdf;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control "private, no-store" always;
+    }
+
+    location ^~ /_protected_pdf_images/ {
+        internal;
+        alias /srv/kb/uploads/pdf-images/;
+        autoindex off;
+        disable_symlinks on;
+        types { image/png png; }
+        default_type application/octet-stream;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control "private, no-store" always;
+    }
+
+    location ^~ /_protected_videos/ {
+        internal;
+        alias /srv/kb/uploads/videos/;
+        autoindex off;
+        disable_symlinks on;
+        types { video/mp4 mp4; video/webm webm; }
+        default_type application/octet-stream;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control "private, no-store" always;
+    }
+
+    location ^~ /_protected_hls/ {
+        internal;
+        alias /srv/kb/uploads/hls/;
+        autoindex off;
+        disable_symlinks on;
+        types { application/vnd.apple.mpegurl m3u8; video/mp2t ts; }
+        default_type application/octet-stream;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control "private, no-store" always;
+    }
+
+    # Dormant by default: only the configured application can issue X-Accel-Redirect.
+    location ^~ /_protected_managed_videos/ {
+        internal;
+        alias /srv/kb/storage/videos/;
+        autoindex off;
+        disable_symlinks on;
+        types { video/mp4 mp4; video/webm webm; }
+        default_type application/octet-stream;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control "private, no-store" always;
+    }
+
+    location ^~ /_protected_managed_hls/ {
+        internal;
+        alias /srv/kb/storage/hls/;
+        autoindex off;
+        disable_symlinks on;
+        types { application/vnd.apple.mpegurl m3u8; video/mp2t ts; }
+        default_type application/octet-stream;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control "private, no-store" always;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Protocol "";
+        proxy_set_header X-Forwarded-SSL "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Forwarded "";
+        proxy_set_header SCRIPT_NAME "";
+        proxy_set_header PATH_INFO "";
+        proxy_cache off;
+        proxy_request_buffering on;
+        proxy_read_timeout 330s;
+        proxy_send_timeout 330s;
+    }
+}

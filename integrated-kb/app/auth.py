@@ -40,7 +40,9 @@ def hash_password(password):
 
 
 def verify_password(password, stored_hash):
-    if not stored_hash:
+    if not isinstance(password, str):
+        return False
+    if not isinstance(stored_hash, str) or not stored_hash:
         return False
     try:
         algorithm, count, salt, digest = stored_hash.split('$')
@@ -82,12 +84,12 @@ def allow_login(login, remote_addr):
     return allowed
 
 
-def create_session(user_id):
+def create_session(user_id, conn=None):
     token = secrets.token_urlsafe(48)
     csrf = secrets.token_urlsafe(32)
     db.execute('INSERT INTO sessions(token,user_id,csrf_token,expires_at) VALUES(%s,%s,%s,%s)',
                (hashlib.sha256(token.encode()).hexdigest(), user_id, csrf,
-                datetime.now(timezone.utc) + timedelta(hours=12)))
+                datetime.now(timezone.utc) + timedelta(hours=12)), conn=conn)
     return {'token': token, 'csrf': csrf}
 
 

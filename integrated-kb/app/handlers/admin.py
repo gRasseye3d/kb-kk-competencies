@@ -38,11 +38,14 @@ def login(req):
     if not auth.allow_login(data.get('login'), req.environ.get('REMOTE_ADDR')):
         return json_response({'error': 'Too many login attempts'}, '429 Too Many Requests',
                              headers=[('Retry-After', '300')])
-    user = db.query('SELECT id,username,display_name,password_hash,is_active FROM users WHERE username=%s',
-                    (data.get('login'),), one=True)
-    if not user or not user['is_active'] or not auth.verify_password(data.get('password', ''), user['password_hash']):
-        return json_response({'error': 'Invalid credentials'}, '401 Unauthorized')
-    session = auth.create_session(user['id'])
+    with db.transaction() as conn:
+        user = db.query(
+            '''SELECT id,username,display_name,password_hash,is_active
+               FROM users WHERE username=%s FOR UPDATE''',
+            (data.get('login'),), one=True, conn=conn)
+        if not user or not user['is_active'] or not auth.verify_password(data.get('password', ''), user['password_hash']):
+            return json_response({'error': 'Invalid credentials'}, '401 Unauthorized')
+        session = auth.create_session(user['id'], conn=conn)
     return json_response({'ok': True, 'csrf': session['csrf'], 'user': {'id': user['id'],
         'login': user['username'], 'full_name': user['display_name']}},
         headers=[('Set-Cookie', f"{auth.cookie_name()}={session['token']}; {auth.cookie_attributes(req.environ)}")])

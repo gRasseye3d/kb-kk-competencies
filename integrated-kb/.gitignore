@@ -28,9 +28,10 @@ node_modules/
 
 # Secrets and credentials
 .env.*
-!.env.example
 *.env
 *.env.*
+!/.env.example
+!/deploy/native-astra/kb.env.example
 *.pem
 *.key
 *.p12
@@ -68,3 +69,13 @@ compose.hls-rollback.yaml
 compose.parent-fix.yaml
 compose.responsive-video.yaml
 compose.uuid-fix.yaml
+
+# Additional publication safety rules
+*.sql.gz
+*.dump
+*.backup
+pdf-test-data/
+hls-test-*/
+*.before-*
+*.before_*
+*.bak

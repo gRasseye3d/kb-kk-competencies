@@ -55,7 +55,7 @@ class PageParentUUIDTests(unittest.TestCase):
     def test_valid_parent_same_space(self):
         parent = {
             "id": PARENT_ID,
-            "space_id": uuid.UUID(SPACE_ID),
+            "space_id": SPACE_ID,
         }
 
         result = self.run_create(parent)
@@ -65,7 +65,7 @@ class PageParentUUIDTests(unittest.TestCase):
     def test_parent_in_another_space(self):
         parent = {
             "id": PARENT_ID,
-            "space_id": uuid.UUID(OTHER_SPACE_ID),
+            "space_id": OTHER_SPACE_ID,
         }
 
         with self.assertRaisesRegex(
@@ -82,7 +82,7 @@ class PageParentUUIDTests(unittest.TestCase):
     def test_parent_access_denied(self):
         parent = {
             "id": PARENT_ID,
-            "space_id": uuid.UUID(SPACE_ID),
+            "space_id": SPACE_ID,
         }
 
         with self.assertRaisesRegex(

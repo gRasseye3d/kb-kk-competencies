@@ -112,8 +112,10 @@ def validate(conn, did, user, item, duplicate=False):
     if not isinstance(code, str) or not code.strip():
         errors.append('competency_code required')
     elif not db.query('''SELECT 1 FROM competencies c JOIN profile_competencies pc ON pc.competency_id=c.id
+        JOIN competency_categories cat ON cat.id=c.category_id
         JOIN competency_profiles p ON p.id=pc.profile_id
-        WHERE c.code=%s AND c.is_active AND p.department_id=%s AND p.is_active AND p.status='approved' ''',
+        WHERE c.code=%s AND c.is_active AND cat.is_active
+          AND p.department_id=%s AND p.is_active AND p.status='approved' ''',
         (code, did), one=True, conn=conn):
         errors.append('competency_code outside approved active department profile')
     question = item.get('question')
@@ -167,11 +169,10 @@ def validate(conn, did, user, item, duplicate=False):
         if not pid:
             errors.append('Invalid source_page_id')
         else:
-            page = db.query('''SELECT p.*, u.department_id AS author_department FROM pages p
-                LEFT JOIN users u ON u.id=p.created_by WHERE p.id=%s FOR SHARE OF p''',
+            page = db.query('''SELECT p.* FROM pages p WHERE p.id=%s FOR SHARE OF p''',
                 (pid,), one=True, conn=conn)
-            if not page or str(page['author_department']) != str(did) or not access.page(user, page, conn=conn):
-                errors.append('Source page unavailable in department')
+            if not page or not access.page(user, page, conn=conn):
+                errors.append('Source page unavailable')
             elif not page['current_version']:
                 errors.append('Source page has no revision')
             elif rev_id is not None:

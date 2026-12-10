@@ -27,7 +27,9 @@ def get_accessible_video(user, vid):
             page_id,
             storage_name,
             media_type,
-            byte_size
+            byte_size,
+            video_storage_id,
+            hls_storage_id
         FROM video_uploads
         WHERE id = %s
         """,

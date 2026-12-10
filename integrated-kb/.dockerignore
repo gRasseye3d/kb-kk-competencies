@@ -66,3 +66,15 @@ compose.hls-rollback.yaml
 compose.parent-fix.yaml
 compose.responsive-video.yaml
 compose.uuid-fix.yaml
+
+**/.venv-pdf
+
+**/.pdf-test-data
+
+**/__pycache__
+
+**/.git
+
+**/.env
+
+**/.env.*

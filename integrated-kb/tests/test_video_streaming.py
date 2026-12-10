@@ -1,16 +1,17 @@
 """Isolated tests for authenticated X-Accel-Redirect video delivery."""
 
-import os
 import tempfile
-import unittest
 import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from app.handlers import videos
+from pathlib import Path as StoragePath
+from app import video_storage_io as storage_io
+from app.video_storage import StorageRoot
+from app.video_storage_registry import StorageLocation
 
-if not hasattr(os, 'O_NOFOLLOW'):
-    raise unittest.SkipTest('Secure no-follow file opens require POSIX O_NOFOLLOW')
+
+from app.handlers import videos
 
 
 VIDEO_ID = str(uuid.uuid4())
@@ -64,13 +65,15 @@ def run_tests(directory):
         "id": VIDEO_ID,
         "uploaded_by": OWNER_ID,
         "page_id": None,
+        "video_storage_id": "17000000-0000-4000-8000-000000000001",
+        "hls_storage_id": "17000000-0000-4000-8000-000000000002",
         "storage_name": STORAGE_NAME,
         "media_type": "video/mp4",
         "byte_size": len(CONTENT),
     }
 
     with (
-        patch.object(videos, "VIDEO_DIR", str(folder)),
+        patch.object(storage_io, "get_location", return_value=StorageLocation("17000000-0000-4000-8000-000000000001", "video", StorageRoot("legacy_video", "video", StoragePath(str(folder)), True), "")),
         patch.object(videos.db, "query", return_value=video_row),
     ):
         response = videos.get_video(
